@@ -32,7 +32,7 @@ def _aggregate_complete_buckets(df: pd.DataFrame, interval_s: int) -> pd.DataFra
     Aggregates df into candles per bucket.
     """
     # vwap numerator
-    df["pv"] = df["price"] * df["qty"]
+    df.loc[:, "pv"] = df["price"] * df["qty"]
 
     g = df.groupby("bucket", sort=True, observed=True)
 
