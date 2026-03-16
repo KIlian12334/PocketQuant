@@ -7,7 +7,10 @@ Original file is located at
     https://colab.research.google.com/drive/10I1ypkNB7nwjrlKx6tYkiGw3AE0oldhF
 """
 
-user_prompt = ("go long once when rsi goes to normal coming from underbought use a trailing tp and sl at 4%")
+user_prompt = (
+    "go long once when rsi goes to normal coming from underbought "
+    "use stop loss at 4 percent and a trailing take profit activating at 2 percent"
+)
 
 indicators_with_lookback = [('sma','ema','rsi','bollingerupper','bollingermid','bollingerlower','bollingerwidth')]
 
@@ -153,6 +156,8 @@ example for switch: even with cross logic, price might move around the sma 13 of
 if switch is active, also the sma 50 and 100 comparisons would have to be false in between actions hence allowing just 1 buy per setup.
 it is ILLEGAL to use more than 1 cross comparison at once, except if it is requested actively. dont put the cross = true on 2 different comparisons, just bundle them together!
 entry_if: "(1)_true" , (2)_true_0-5-ago_min-1" this would check, if cond class 1 is true and cond clas 2 has been true at least once in the past 5 timestamps.
+every class referenced in entry_if/pause_if/exit_if must exist in comparisons.class. never reference undefined classes.
+if a comparison belongs to multiple classes, write them comma-separated like "1, 2" and never as "1 2".
 only use n-z-ago shifts if they are necessary.
 
 
@@ -171,6 +176,32 @@ max_drawdown
 optional:
 max_open_trades: how many trades can be open at once
 max_trades_per_setup:  how many trades to open at the same ocurrence of all entry conditions being true.
+
+OPTIONAL STRATEGY-LEVEL RISK MANAGEMENT JSON
+
+A strategy may optionally include a top-level risk_management block:
+"risk_management": {
+  "stop_loss_pct": 3,
+  "take_profit_pct": 6,
+  "trailing_tp": {
+    "activate_at_pct": 2,
+    "lock_in_pct": 0,
+    "hard_tp_pct": 8
+  }
+}
+
+Meaning:
+- stop_loss_pct: stop loss distance in percent from entry price.
+- take_profit_pct: fixed take profit distance in percent from entry price.
+- trailing_tp.activate_at_pct: start trailing once profit reaches this percent.
+- trailing_tp.lock_in_pct: once trailing activates, guarantee at least this profit percent.
+- trailing_tp.hard_tp_pct: optional hard take-profit percent cap.
+
+Rules:
+- only include risk_management if the user explicitly asks for stop loss / take profit / trailing behavior.
+- if the user asks for trailing tp without a lock-in level, default lock_in_pct to 0.
+- if the user asks for a fixed tp like "take profit at 6%", use take_profit_pct: 6.
+- if the user asks for "sl at 3%" use stop_loss_pct: 3.
 
 
 examples:
@@ -256,8 +287,14 @@ Notes:
 
 TRAILING TAKE PROFIT (TP) / TRAILING STOP
 
-A trade can optionally use a trailing take profit schema:
-TP = (trailing, n%, z%, k%)
+In strategy JSON this is represented as:
+"risk_management": {
+  "trailing_tp": {
+    "activate_at_pct": n,
+    "lock_in_pct": z,
+    "hard_tp_pct": k
+  }
+}
 
 Meaning (long):
 - The trade tracks the maximum achieved profit in percent (peak_return_pct) since entry.
@@ -274,188 +311,371 @@ Meaning (long):
 - z% may be 0% or negative (e.g. guarantee break-even or accept a small loss while trailing).
 
 Example:
-TP=(trailing, 5%, 1%, 12%)
+"risk_management": {
+  "trailing_tp": {
+    "activate_at_pct": 5,
+    "lock_in_pct": 1,
+    "hard_tp_pct": 12
+  }
+}
 => once profit reaches 5%, stop guarantees +1%.
 If profit peaks at 9%, stop moves to 9% - (5%-1%) = 5%.
 At 12% profit, exit with fixed TP.
 
 """
 
-from openai import OpenAI
 import os
-# from google.colab import userdata # Import userdata
+import json
+import socket
+import time
+from pathlib import Path
+import pandas as pd
 
 # --- Grundkonfiguration ---
-client = OpenAI(api_key="OPENAI_API_KEY_REMOVED")
-# client = OpenAI(api_key=userdata.get("OPENAI_API_KEY")) # Use userdata to get the API key
 MODEL_NAME = "gpt-5"
 TEMPERATURE = 1
-max_completion_tokens = 6000
+max_completion_tokens = 1500
 USE_DATA_SHARING = True   # True = 2.5 Mio Tokens/Tag gratis, False = privat
+OPENAI_REQUEST_TIMEOUT_SECONDS = 300
+OPENAI_REQUEST_MAX_RETRIES = 3
+OPENAI_RETRY_BACKOFF_SECONDS = 5
+OPENAI_REASONING_EFFORT = "minimal"
+OPENAI_RESPONSE_FORMAT = {"type": "json_object"}
 
-# --- Optionale API-Parameter ---
-extra_args = {}
-if not USE_DATA_SHARING:
-    extra_args["data_usage"] = "off"  # deaktiviert Trainingsnutzung
+def request_strategy_from_llm(user_prompt_text: str, system_prompt_text: str) -> str:
+    api_key = load_openai_api_key()
+    if not api_key:
+        raise EnvironmentError(
+            "OPENAI_API_KEY is not set. Export it or add it to settings.json before running the backtester."
+        )
 
-# --- Prepare indicators for the system prompt ---
-flattened_indicators = [item for sublist in indicators_with_lookback for item in sublist]
-indicators_str = ", ".join(flattened_indicators)
+    extra_args = {}
+    if not USE_DATA_SHARING:
+        extra_args["data_usage"] = "off"
 
-# --- Format the system prompt with the indicators ---
-formatted_system_prompt = system_prompt
+    try:
+        from openai import OpenAI
+    except ImportError:
+        return request_strategy_via_http(
+            api_key=api_key,
+            user_prompt_text=user_prompt_text,
+            system_prompt_text=system_prompt_text,
+            extra_args=extra_args,
+        )
 
-# --- API-Call (nutzt vorhandene Variablen) ---
-response = client.chat.completions.create(
-    model=MODEL_NAME,
-    messages=[
-        {"role": "system", "content": formatted_system_prompt}, # Use the formatted prompt
-        {"role": "user", "content": user_prompt},
-    ],
-    temperature=TEMPERATURE,
-    max_completion_tokens=max_completion_tokens, # Corrected parameter name
-    **extra_args
-)
+    client = OpenAI(api_key=api_key)
+    response = client.chat.completions.create(
+        model=MODEL_NAME,
+        messages=[
+            {"role": "system", "content": system_prompt_text},
+            {"role": "user", "content": user_prompt_text},
+        ],
+        temperature=TEMPERATURE,
+        max_completion_tokens=max_completion_tokens,
+        reasoning_effort=OPENAI_REASONING_EFFORT,
+        response_format=OPENAI_RESPONSE_FORMAT,
+        **extra_args,
+    )
+    content = extract_message_content(response.choices[0].message.content)
+    if not content:
+        raise ValueError("Model returned an empty strategy payload.")
+    return content
 
-# --- Ausgabe ---
-result = response.choices[0].message.content
-print(result)
 
-import json
-import pandas as pd
+def load_openai_api_key() -> str | None:
+    def normalize_candidate(value) -> str | None:
+        if value is None:
+            return None
+        text = str(value).strip()
+        if not text:
+            return None
 
-if isinstance(result, str):
-    # Remove markdown code block fences if present
-    if result.strip().startswith('```json') and result.strip().endswith('```'):
-        result = result.strip()[7:-3].strip()
-    data = json.loads(result)
-else:
-    data = result
+        lowered = text.lower()
+        placeholder_markers = (
+            "your_api_key_here",
+            "your_api",
+            "replace_me",
+            "insert_key_here",
+            "paste_key_here",
+            "changeme",
+        )
+        if any(marker in lowered for marker in placeholder_markers):
+            return None
 
-# 2) Auf eine einheitliche Liste von Dicts bringen
-if isinstance(data, dict) and "comparisons" in data:
-    rows = data["comparisons"]          # {"conditions": [ {...}, {...} ]}
-elif isinstance(data, dict):
-    rows = [data]                      # einzelnes Condition-Objekt
-elif isinstance(data, list):
-    rows = data                        # bereits Liste von Objekten
-else:
-    raise TypeError("result hat ein unerwartetes Format, erwarte Dict oder Liste.")
+        return text
 
-# 3) DataFrame bauen – alle Keys werden zu Spalten, z.B.:
-# condition_id, class, field_a, field_b, operator, cross, ...
-results_df = pd.DataFrame(rows)
+    api_key = normalize_candidate(os.getenv("OPENAI_API_KEY"))
+    if api_key:
+        return api_key
 
-print(results_df)
+    settings_candidates = [
+        Path(__file__).with_name("settings.json"),
+        Path(__file__).resolve().parent / ".vscode" / "settings.json",
+    ]
 
-import re
+    for settings_path in settings_candidates:
+        if not settings_path.exists():
+            continue
 
-# asset und interval extrahieren:
-unique_interval_asset_combinations = []
-for col_name in ['field_a', 'field_b']:
-    if col_name not in results_df.columns:
-        continue # Skip if column does not exist
-    for cell_value in results_df[col_name]:
-        if isinstance(cell_value, str):
-            # Find all substrings within innermost parentheses
-            # This regex `\(([^()]*)\)` captures content within parentheses that does not contain other parentheses.
-            matches = re.findall(r'\(([^()]*)\)', cell_value)
+        try:
+            settings = json.loads(settings_path.read_text(encoding="utf-8"))
+        except Exception:
+            continue
 
-            for match in matches:
-                # The match should contain the interval_asset_indicator pattern
-                # Example: '15m_GC=F_supportstrength'
-                parts = match.split('_')
+        for key in (
+            "terminal.integrated.env.windows",
+            "terminal.integrated.env.linux",
+            "terminal.integrated.env.osx",
+        ):
+            env_block = settings.get(key, {})
+            if isinstance(env_block, dict):
+                api_key = normalize_candidate(env_block.get("OPENAI_API_KEY"))
+                if api_key:
+                    return str(api_key)
 
-                # Check if there are enough parts and if the first part is a valid interval
-                # The intervals list should be available in the environment
-                if len(parts) >= 2 and parts[0] in intervals:
-                    extracted_interval = parts[0]
-                    extracted_asset = parts[1]
-                    interval_asset = f"{extracted_interval}_{extracted_asset}"
-                    unique_interval_asset_combinations.append(interval_asset)
+    return None
 
-# Remove duplicates
-unique_interval_asset_combinations = list(set(unique_interval_asset_combinations))
-print(unique_interval_asset_combinations)
 
-import yfinance as yf
-import pandas as pd
+def request_strategy_via_http(
+    api_key: str,
+    user_prompt_text: str,
+    system_prompt_text: str,
+    extra_args: dict | None = None,
+) -> str:
+    import urllib.error
+    import urllib.request
 
-# unique_asset_interval_combinations is assumed to be something like:
-# ["GC=F_15m", "AAPL_1d", "MSFT_1h", ...]
-# Each string: "{ASSET}_{INTERVAL}"
+    payload = {
+        "model": MODEL_NAME,
+        "messages": [
+            {"role": "system", "content": system_prompt_text},
+            {"role": "user", "content": user_prompt_text},
+        ],
+        "temperature": TEMPERATURE,
+        "max_completion_tokens": max_completion_tokens,
+        "reasoning_effort": OPENAI_REASONING_EFFORT,
+        "response_format": OPENAI_RESPONSE_FORMAT,
+    }
+    if extra_args:
+        payload.update(extra_args)
 
-# (Optional) keep per-asset/interval dataframes if you still need them
-market_data_df = {}
-
-# This will hold all assets/intervals merged together
-all_data_df = pd.DataFrame()
-
-for interval_asset in sorted(set(unique_interval_asset_combinations)):
-    # Split from the right to be safe if the asset symbol ever contains '_'
-    interval, asset = interval_asset.rsplit('_', 1)
-
-    print(f"Fetching data for {asset} with interval {interval}")
-
-    data = yf.download(
-        tickers=asset,
-        interval=interval,
-        period="max"  # max available history for backtesting
+    request = urllib.request.Request(
+        "https://api.openai.com/v1/chat/completions",
+        data=json.dumps(payload).encode("utf-8"),
+        headers={
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json",
+        },
+        method="POST",
     )
 
-    if data.empty:
-        print(f"No data fetched for {interval_asset}. Skipping.")
-        continue
+    for attempt in range(1, OPENAI_REQUEST_MAX_RETRIES + 1):
+        try:
+            with urllib.request.urlopen(request, timeout=OPENAI_REQUEST_TIMEOUT_SECONDS) as response:
+                body = response.read().decode("utf-8")
+            break
+        except urllib.error.HTTPError as exc:
+            error_body = exc.read().decode("utf-8", errors="replace")
+            retryable = exc.code in {408, 409, 429, 500, 502, 503, 504}
+            if retryable and attempt < OPENAI_REQUEST_MAX_RETRIES:
+                time.sleep(OPENAI_RETRY_BACKOFF_SECONDS * attempt)
+                continue
+            raise RuntimeError(f"OpenAI HTTP request failed ({exc.code}): {error_body}") from exc
+        except (TimeoutError, socket.timeout) as exc:
+            if attempt < OPENAI_REQUEST_MAX_RETRIES:
+                time.sleep(OPENAI_RETRY_BACKOFF_SECONDS * attempt)
+                continue
+            raise RuntimeError(
+                "OpenAI HTTP request timed out after multiple attempts. "
+                "Try again or use Strategy JSON mode."
+            ) from exc
+        except urllib.error.URLError as exc:
+            reason = str(getattr(exc, "reason", exc))
+            retryable = any(token in reason.lower() for token in ("timed out", "timeout", "tempor", "reset"))
+            if retryable and attempt < OPENAI_REQUEST_MAX_RETRIES:
+                time.sleep(OPENAI_RETRY_BACKOFF_SECONDS * attempt)
+                continue
+            raise RuntimeError(f"OpenAI HTTP request failed: {exc}") from exc
 
-    # Remove duplicate index entries (can happen with some feeds)
-    data = data[~data.index.duplicated(keep="last")]
+    parsed = json.loads(body)
+    content = extract_message_content(parsed.get("choices", [{}])[0].get("message", {}).get("content"))
+    if not content:
+        raise ValueError(f"Model returned an empty strategy payload: {parsed}")
+    return content
 
-    processed_data = pd.DataFrame(index=data.index)
-    found_ohlcv = False
 
-    # Determine how to extract column names based on MultiIndex vs. flat index
-    if isinstance(data.columns, pd.MultiIndex):
-        for col_tuple in data.columns:
-            original_col_name = None
-            # Handle OHLC columns which appear as ('Open', 'Ticker'), ('High', 'Ticker'), etc.
-            if col_tuple[0] in ['Open', 'High', 'Low', 'Close']:
-                original_col_name = col_tuple[0].lower() # e.g., 'open', 'high'
-            # Handle Volume column which appears as ('Volume', 'Ticker')
-            elif col_tuple[0] == 'Volume':
-                original_col_name = 'volume'
+def extract_message_content(content) -> str:
+    if isinstance(content, str):
+        text = content.strip()
+        return text
 
-            if original_col_name:
-                new_col_name = f"{interval}_{asset}_{original_col_name}"
-                processed_data[new_col_name] = data[col_tuple]
-                found_ohlcv = True
+    if isinstance(content, list):
+        parts = []
+        for item in content:
+            if isinstance(item, str):
+                if item.strip():
+                    parts.append(item.strip())
+                continue
+
+            if isinstance(item, dict):
+                item_type = item.get("type")
+                if item_type == "text":
+                    text = item.get("text")
+                    if isinstance(text, str) and text.strip():
+                        parts.append(text.strip())
+                elif isinstance(item.get("text"), str) and item.get("text").strip():
+                    parts.append(item["text"].strip())
+
+        return "\n".join(parts).strip()
+
+    return ""
+
+
+def parse_strategy_payload(result):
+    if isinstance(result, str):
+        text = result.strip()
+        if text.startswith("```json") and text.endswith("```"):
+            text = text[7:-3].strip()
+        elif text.startswith("```") and text.endswith("```"):
+            text = text[3:-3].strip()
+        return json.loads(text)
+    return result
+
+
+def strategy_to_results_df(strategy_payload) -> pd.DataFrame:
+    data = parse_strategy_payload(strategy_payload)
+
+    if isinstance(data, dict) and "comparisons" in data:
+        rows = data["comparisons"]
+    elif isinstance(data, dict):
+        rows = [data]
+    elif isinstance(data, list):
+        rows = data
     else:
-        # For flat column names (e.g., 'Open', 'High', 'Low', 'Close', 'Volume')
-        for col in ['Open', 'High', 'Low', 'Close', 'Volume']:
-            if col in data.columns:
-                new_col_name = f"{interval}_{asset}_{col.lower()}"
-                processed_data[new_col_name] = data[col]
-                found_ohlcv = True
+        raise TypeError("result hat ein unerwartetes Format, erwarte Dict oder Liste.")
 
-    if not found_ohlcv or processed_data.empty:
-        print(f"No OHLCV columns found or processed data is empty for {interval_asset}. Skipping.")
-        continue
+    return pd.DataFrame(rows)
 
-    # Store individual df if needed later
-    market_data_df[interval_asset] = processed_data
 
-    # Merge into the global all_data_df (outer join on the datetime index)
-    if all_data_df.empty:
-        all_data_df = processed_data
-    else:
-        all_data_df = all_data_df.join(processed_data, how="outer")
+def _flatten_nested_strings(value):
+    out = []
+    if value is None:
+        return out
+    if isinstance(value, (str, bytes)):
+        s = str(value).strip()
+        if s:
+            out.append(s)
+        return out
+    if isinstance(value, dict):
+        for nested in value.values():
+            out.extend(_flatten_nested_strings(nested))
+        return out
+    if isinstance(value, (list, tuple, set)):
+        for nested in value:
+            out.extend(_flatten_nested_strings(nested))
+        return out
+    return out
 
-    print(f"Successfully fetched and merged data for {interval_asset}.")
 
-# Optional: sort index once at the end
-all_data_df = all_data_df.sort_index()
+def collect_strategy_expression_strings(results_df: pd.DataFrame, strategy_payload=None) -> list[str]:
+    expressions = []
 
-print("Final all_data_df shape:", all_data_df.shape)
-print(all_data_df.head())
+    for col_name in ["field_a", "field_b"]:
+        if col_name not in results_df.columns:
+            continue
+        for cell_value in results_df[col_name]:
+            if isinstance(cell_value, str) and cell_value.strip():
+                expressions.append(cell_value.strip())
+
+    strategy = parse_strategy_payload(strategy_payload) if strategy_payload is not None else {}
+    if isinstance(strategy, dict):
+        expressions.extend(_flatten_nested_strings(strategy.get("active_conditions", {})))
+
+    return expressions
+
+
+def extract_interval_asset_combinations(
+    results_df: pd.DataFrame,
+    strategy_payload=None,
+) -> list[str]:
+    unique_interval_asset_combinations = []
+    for expr in collect_strategy_expression_strings(results_df, strategy_payload):
+        matches = re.findall(r"\(([^()]*)\)", expr)
+        for match in matches:
+            parts = match.split("_")
+            if len(parts) >= 2 and parts[0] in intervals:
+                extracted_interval = parts[0]
+                extracted_asset = parts[1]
+                interval_asset = f"{extracted_interval}_{extracted_asset}"
+                unique_interval_asset_combinations.append(interval_asset)
+
+    return sorted(set(unique_interval_asset_combinations))
+
+
+def fetch_market_data(unique_interval_asset_combinations: list[str]) -> pd.DataFrame:
+    import yfinance as yf
+
+    if not unique_interval_asset_combinations:
+        raise ValueError("No interval/asset combinations found in the strategy.")
+
+    market_data_df = {}
+    all_data_df = pd.DataFrame()
+
+    for interval_asset in unique_interval_asset_combinations:
+        interval, asset = interval_asset.rsplit("_", 1)
+
+        print(f"Fetching data for {asset} with interval {interval}")
+        data = yf.download(
+            tickers=asset,
+            interval=interval,
+            period="max",
+        )
+
+        if data.empty:
+            print(f"No data fetched for {interval_asset}. Skipping.")
+            continue
+
+        data = data[~data.index.duplicated(keep="last")]
+
+        processed_data = pd.DataFrame(index=data.index)
+        found_ohlcv = False
+
+        if isinstance(data.columns, pd.MultiIndex):
+            for col_tuple in data.columns:
+                original_col_name = None
+                if col_tuple[0] in ["Open", "High", "Low", "Close"]:
+                    original_col_name = col_tuple[0].lower()
+                elif col_tuple[0] == "Volume":
+                    original_col_name = "volume"
+
+                if original_col_name:
+                    new_col_name = f"{interval}_{asset}_{original_col_name}"
+                    processed_data[new_col_name] = data[col_tuple]
+                    found_ohlcv = True
+        else:
+            for col in ["Open", "High", "Low", "Close", "Volume"]:
+                if col in data.columns:
+                    new_col_name = f"{interval}_{asset}_{col.lower()}"
+                    processed_data[new_col_name] = data[col]
+                    found_ohlcv = True
+
+        if not found_ohlcv or processed_data.empty:
+            print(f"No OHLCV columns found or processed data is empty for {interval_asset}. Skipping.")
+            continue
+
+        market_data_df[interval_asset] = processed_data
+
+        if all_data_df.empty:
+            all_data_df = processed_data
+        else:
+            all_data_df = all_data_df.join(processed_data, how="outer")
+
+        print(f"Successfully fetched and merged data for {interval_asset}.")
+
+    all_data_df = all_data_df.sort_index()
+    print("Final all_data_df shape:", all_data_df.shape)
+    print(all_data_df.head())
+    return all_data_df
 
 import re
 
@@ -481,11 +701,13 @@ def extract_innermost_parentheses_contents(df, columns_to_check):
                     all_extracted_contents.extend(matches)
     return all_extracted_contents
 
-# Extract contents from 'field_a' and 'field_b' columns of results_df
-extracted_contents = extract_innermost_parentheses_contents(results_df, ['field_a', 'field_b'])
 
-# Display the extracted contents
-print(extracted_contents)
+def extract_innermost_parentheses_from_strings(expressions: list[str]) -> list[str]:
+    extracted_contents = []
+    for expr in expressions:
+        if isinstance(expr, str):
+            extracted_contents.extend(re.findall(r'\(([^()]*)\)', expr))
+    return extracted_contents
 
 import re
 
@@ -543,9 +765,6 @@ def extract_indicators(extracted_contents):
 
     return extracted_indicator_params
 
-indicators_for_calculation = extract_indicators(extracted_contents)
-print(indicators_for_calculation)
-
 # to be user controlled
 kalman_uncertainty = 1
 
@@ -575,11 +794,6 @@ def calc_kalman_price(all_data_df):
         all_data_df[kalman_col] = xhat
 
   return all_data_df
-
-#Beispielnutzung der Kalman Funktion. Sie nimmt alle Felder mit Close,
-# berechnet den gefilterten close und fügt _kalman an.
-kalman_price = calc_kalman_price(all_data_df)
-print (all_data_df)
 
 # später ins system prompt für max.flexibilität:
 bollinger_sigma = 2
@@ -709,14 +923,13 @@ def calculate_indicators_without_lookback(all_data_df, indicators_without_lookba
                print(f"Calculated {indicator_name}{suffix} for {asset} ({interval})")
     return df
 
-all_data_df = calculate_indicators(all_data_df, indicators_for_calculation)
-print (all_data_df)
-
 import re
 import ast
 import operator as op
 import numpy as np
 import pandas as pd
+
+_AST_NUM_NODE = getattr(ast, "Num", None)
 
 # ============================================================
 # DSL NUMERIC FIELD EVALUATOR + APPENDER (BUGFIX: no (?R))
@@ -913,12 +1126,14 @@ _bracket_pat = re.compile(
 # -----------------------------
 # Token extraction WITHOUT recursive regex (bugfix)
 # -----------------------------
-_ALLOWED_AST_NODES = (
-    ast.Expression, ast.BinOp, ast.UnaryOp,
-    ast.Num, ast.Constant, ast.Name,
-    ast.Add, ast.Sub, ast.Mult, ast.Div,
-    ast.USub, ast.UAdd,
-    ast.Load,
+_ALLOWED_AST_NODES = tuple(
+    node for node in (
+        ast.Expression, ast.BinOp, ast.UnaryOp,
+        _AST_NUM_NODE, ast.Constant, ast.Name,
+        ast.Add, ast.Sub, ast.Mult, ast.Div,
+        ast.USub, ast.UAdd,
+        ast.Load,
+    ) if node is not None
 )
 
 def _ensure_series(x, index):
@@ -1100,7 +1315,7 @@ def eval_field(expr: str, df: pd.DataFrame) -> pd.Series:
                 return _ensure_series(float(n.value), df.index)
             raise ValueError(f"Illegal constant in field: {expr}")
 
-        if isinstance(n, ast.Num):
+        if _AST_NUM_NODE is not None and isinstance(n, _AST_NUM_NODE):
             return _ensure_series(float(n.n), df.index)
 
         if isinstance(n, ast.Name):
@@ -1197,11 +1412,6 @@ def append_numeric_fields_to_all_data(
     return df
 
 # ============================================================
-# Example usage:
-all_data_df = append_numeric_fields_to_all_data(all_data_df, results_df)
-print(all_data_df)
-# ============================================================
-
 import numpy as np
 import pandas as pd
 import operator as op
@@ -1323,11 +1533,6 @@ def append_comparison_booleans(
     return df
 
 # ============================================================
-# Usage:
-all_data_df = append_comparison_booleans(all_data_df, results_df)
-print(all_data_df)
-# ============================================================
-
 import numpy as np
 import pandas as pd
 
@@ -1408,12 +1613,6 @@ def append_class_booleans(
     return df
 
 # ============================================================
-# Usage:
-all_data_df = append_class_booleans(all_data_df, results_df)
-print(all_data_df)
-# Now you have: cond_class_1, cond_class_2, ...
-# ============================================================
-
 import re
 import numpy as np
 import pandas as pd
@@ -1656,15 +1855,236 @@ def eval_actions(
     return df
 
 # ============================================================
-# Usage:
-all_data_df = eval_actions(all_data_df, result)
-print(all_data_df)
-# ============================================================
-
 import numpy as np
 import pandas as pd
 
 # ============================================================
+def build_backtest_inputs(strategy_payload):
+    strategy = parse_strategy_payload(strategy_payload)
+    results_df = strategy_to_results_df(strategy)
+    expressions = collect_strategy_expression_strings(results_df, strategy)
+    extracted_contents = extract_innermost_parentheses_from_strings(expressions)
+    unique_interval_asset_combinations = extract_interval_asset_combinations(results_df, strategy)
+    indicators_for_calculation = extract_indicators(extracted_contents)
+
+    print(results_df)
+    print(unique_interval_asset_combinations)
+    print(extracted_contents)
+    print(indicators_for_calculation)
+
+    all_data_df = fetch_market_data(unique_interval_asset_combinations)
+    all_data_df = calc_kalman_price(all_data_df)
+    all_data_df = calculate_indicators(all_data_df, indicators_for_calculation)
+    all_data_df = calculate_indicators_without_lookback(all_data_df, indicators_without_lookback)
+    all_data_df = append_numeric_fields_to_all_data(all_data_df, results_df)
+    all_data_df = append_comparison_booleans(all_data_df, results_df)
+    all_data_df = append_class_booleans(all_data_df, results_df)
+    all_data_df = eval_actions(all_data_df, strategy)
+    return strategy, results_df, all_data_df
+
+
+_ACTIVE_ALLOWED_AST_NODES = tuple(
+    node for node in (
+        ast.Expression, ast.BinOp, ast.UnaryOp,
+        _AST_NUM_NODE, ast.Constant, ast.Name,
+        ast.Add, ast.Sub, ast.Mult, ast.Div,
+        ast.USub, ast.UAdd,
+        ast.Load,
+    ) if node is not None
+)
+_ACTIVE_TOKEN_RE = re.compile(r"^\((?P<col>[^()]+)\)$")
+_ACTIVE_CLAUSE_RE = re.compile(r"^(?P<lhs>.+?)\s*(?P<op>==|<=|>=|=!|!=|<|>)\s*(?P<rhs>.+)$")
+
+
+def _normalize_active_all_clauses(spec) -> list[str]:
+    clauses = []
+    if spec is None:
+        return clauses
+    if isinstance(spec, (str, bytes)):
+        spec = [spec]
+
+    for item in spec:
+        if isinstance(item, (list, tuple)):
+            clauses.extend(_normalize_active_all_clauses(item))
+            continue
+
+        s = str(item).strip()
+        if not s:
+            continue
+
+        if "&&" in s:
+            clauses.extend(part.strip() for part in s.split("&&") if part.strip())
+        elif ";" in s:
+            clauses.extend(part.strip() for part in s.split(";") if part.strip())
+        else:
+            clauses.append(s)
+
+    return clauses
+
+
+def _extract_active_units(expr: str) -> tuple[str, list[str]]:
+    units: list[str] = []
+    out = []
+    i = 0
+    n = len(expr)
+
+    while i < n:
+        if expr[i] == "(":
+            depth = 1
+            j = i + 1
+            while j < n and depth > 0:
+                if expr[j] == "(":
+                    depth += 1
+                elif expr[j] == ")":
+                    depth -= 1
+                j += 1
+
+            if depth != 0:
+                raise ValueError(f"Unbalanced parentheses in active expression: {expr}")
+
+            token = expr[i:j]
+            if not _ACTIVE_TOKEN_RE.match(token):
+                raise ValueError(
+                    "Active conditions only support dataframe columns in parentheses, "
+                    f"got: {token}"
+                )
+
+            units.append(token)
+            out.append(f"__A{len(units) - 1}__")
+            i = j
+            continue
+
+        out.append(expr[i])
+        i += 1
+
+    return "".join(out), units
+
+
+def _eval_active_value_expr(expr: str, row: pd.Series, runtime_state: dict):
+    expr = str(expr).strip()
+    if not expr:
+        raise ValueError("Empty active condition expression.")
+
+    lowered = expr.lower()
+    if lowered == "true":
+        return True
+    if lowered == "false":
+        return False
+
+    try:
+        return float(expr)
+    except ValueError:
+        pass
+
+    expr_t, units = _extract_active_units(expr)
+    node = ast.parse(expr_t, mode="eval")
+    for n in ast.walk(node):
+        if not isinstance(n, _ACTIVE_ALLOWED_AST_NODES):
+            raise ValueError(f"Illegal syntax in active condition expression: {expr}")
+
+    def _eval(n):
+        if isinstance(n, ast.Expression):
+            return _eval(n.body)
+
+        if isinstance(n, ast.Constant):
+            if isinstance(n.value, (bool, int, float)):
+                return n.value
+            raise ValueError(f"Illegal constant in active condition expression: {expr}")
+
+        if _AST_NUM_NODE is not None and isinstance(n, _AST_NUM_NODE):
+            return n.n
+
+        if isinstance(n, ast.Name):
+            name = n.id
+            if name.startswith("__A") and name.endswith("__"):
+                idx = int(name[3:-2])
+                token = units[idx]
+                col_match = _ACTIVE_TOKEN_RE.match(token)
+                col = col_match.group("col").strip()
+                if col not in row.index:
+                    raise KeyError(f"Column not found for active condition: {col}")
+                return row[col]
+
+            lowered_name = name.lower()
+            if lowered_name == "true":
+                return True
+            if lowered_name == "false":
+                return False
+            if name in runtime_state:
+                return runtime_state[name]
+            raise ValueError(f"Unknown runtime field in active condition: {name}")
+
+        if isinstance(n, ast.UnaryOp):
+            v = _eval(n.operand)
+            if isinstance(n.op, ast.USub):
+                return -v
+            if isinstance(n.op, ast.UAdd):
+                return v
+            raise ValueError(f"Unsupported unary op in active condition: {expr}")
+
+        if isinstance(n, ast.BinOp):
+            l = _eval(n.left)
+            r = _eval(n.right)
+            if isinstance(n.op, ast.Add):
+                return l + r
+            if isinstance(n.op, ast.Sub):
+                return l - r
+            if isinstance(n.op, ast.Mult):
+                return l * r
+            if isinstance(n.op, ast.Div):
+                return l / r
+            raise ValueError(f"Unsupported binary op in active condition: {expr}")
+
+        raise ValueError(f"Unsupported AST node in active condition: {expr}")
+
+    return _eval(node)
+
+
+def _evaluate_active_clause(clause: str, row: pd.Series, runtime_state: dict) -> bool:
+    s = str(clause).strip()
+    m = _ACTIVE_CLAUSE_RE.match(s)
+    if not m:
+        raise ValueError(f"Illegal active condition clause: {s}")
+
+    lhs = _eval_active_value_expr(m.group("lhs"), row, runtime_state)
+    rhs = _eval_active_value_expr(m.group("rhs"), row, runtime_state)
+    op_key = m.group("op")
+    if op_key == "!=":
+        op_key = "=!"
+
+    return bool(CMP_OPS[op_key](lhs, rhs))
+
+
+def has_active_condition_groups(active_conditions, action: str) -> bool:
+    if not isinstance(active_conditions, dict):
+        return False
+
+    all_clauses = _normalize_active_all_clauses(active_conditions.get(f"{action}_if_all", []))
+    any_groups = _normalize_action_groups(active_conditions.get(f"{action}_if_any", []))
+    return bool(all_clauses or any_groups)
+
+
+def eval_active_condition_action(
+    active_conditions,
+    action: str,
+    row: pd.Series,
+    runtime_state: dict,
+) -> bool:
+    if not has_active_condition_groups(active_conditions, action):
+        return False
+
+    all_clauses = _normalize_active_all_clauses(active_conditions.get(f"{action}_if_all", []))
+    any_groups = _normalize_action_groups(active_conditions.get(f"{action}_if_any", []))
+
+    all_ok = all(_evaluate_active_clause(clause, row, runtime_state) for clause in all_clauses) if all_clauses else True
+    any_ok = any(
+        all(_evaluate_active_clause(clause, row, runtime_state) for clause in group)
+        for group in any_groups
+    ) if any_groups else True
+
+    return bool(all_ok and any_ok)
+
+
 # CONFIG
 # ============================================================
 PRICE_COL = "15m_GC=F_close"
@@ -1676,11 +2096,11 @@ SLIPPAGE_UNITS = 0.0       # e.g. 0.2 for XAU CFDs; 0 for now
 # Portfolio / risk
 START_EQUITY = 10000.0
 LEVERAGE = 20
-MAX_DRAWDOWN_PCT = 100    # peak-to-trough DD
+MAX_DRAWDOWN_PCT = 100.0   # peak-to-trough DD in percent
 MAX_OPEN_TRADES = 5
 MAX_TRADES_PER_SETUP = 3
-SAFETY_FACTOR = 0.5         # only use <= 50% of free margin
-MAX_RISK_PER_TRADE = 0.02  # 1% equity risk budget per trade
+SAFETY_FACTOR = 0.5        # only use <= 50% of free margin
+MAX_RISK_PER_TRADE = 0.02  # 2% equity risk budget per trade
 
 # Instrument sizing
 CONTRACT_MULTIPLIER = 1.0   # adjust for your product
@@ -1688,7 +2108,12 @@ CONTRACT_MULTIPLIER = 1.0   # adjust for your product
 # SL/TP (static)
 SL_MIN = 2.0
 SL_MAX = 50.0
-TP_R_MULT = 2.0             # static TP distance = R-multiple of SL distance
+SL_DEFAULT_DIST = 10.0
+SL_SWING_LOOKBACK = 20
+SL_ATR_LOOKBACK = 14
+SL_ATR_MULT = 1.5
+SL_BUFFER_UNITS = 0.0
+TP_R_MULT = 2.0            # static TP distance = R-multiple of SL distance
 
 # Trailing TP spec:
 # Use one of:
@@ -1697,10 +2122,10 @@ TP_R_MULT = 2.0             # static TP distance = R-multiple of SL distance
 #   "(trailing,5,0)"      -> n=5%, z=0%, no k
 TRAILING_SPEC = "(trailing,4,4)"  # <- change or set to None to disable trailing
 
-# Optional: Active scale-in example (can coexist with trailing)
+# Legacy scale-in fallback used when the strategy does not define active_conditions.buy_*
 ACTIVE_SCALEIN_ENABLE = True
 ACTIVE_WINDOW_BARS = 100
-ACTIVE_PRICE_DISCOUNT = 3.0  # buy if price <= avg_entry_price - 3
+ACTIVE_PRICE_DISCOUNT = 3.0
 
 # ============================================================
 # Helpers
@@ -1733,32 +2158,161 @@ def parse_trailing_spec(spec) -> dict | None:
     if parts[0].lower() != "trailing":
         return None
 
-    def _pct(x): return float(x) / 100.0
+    def _pct(x):
+        return float(x) / 100.0
 
     n = _pct(parts[1])
     z = _pct(parts[2])
     k = _pct(parts[3]) if len(parts) >= 4 and parts[3] != "" else None
+    if n < 0 or z < 0 or (k is not None and k < 0):
+        raise ValueError(f"Trailing spec percentages must be non-negative: {spec}")
     return {"n": n, "z": z, "k": k}
 
 TRAIL = parse_trailing_spec(TRAILING_SPEC)
 
-# ============================================================
-# SL distance schema (placeholder) – replace with your swing logic
-# ============================================================
+
+def _coerce_pct_value(value, field_name: str, *, allow_zero: bool = False) -> float | None:
+    if value is None:
+        return None
+
+    try:
+        pct = float(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{field_name} must be numeric, got {value!r}.") from exc
+
+    if not np.isfinite(pct):
+        raise ValueError(f"{field_name} must be finite, got {value!r}.")
+    if pct < 0 or (pct == 0 and not allow_zero):
+        comparator = "non-negative" if allow_zero else "positive"
+        raise ValueError(f"{field_name} must be {comparator}, got {pct}.")
+    return float(pct)
+
+
+def normalize_strategy_risk_management(strategy: dict | None) -> dict:
+    normalized = {
+        "stop_loss_pct": None,
+        "take_profit_pct": None,
+        "trailing_cfg": None,
+        "has_stop_loss_override": False,
+        "has_take_profit_override": False,
+        "has_trailing_override": False,
+    }
+
+    if not isinstance(strategy, dict):
+        return normalized
+
+    raw = strategy.get("risk_management")
+    if raw is None:
+        return normalized
+    if not isinstance(raw, dict):
+        raise TypeError("risk_management must be a JSON object.")
+
+    if "stop_loss_pct" in raw:
+        normalized["stop_loss_pct"] = _coerce_pct_value(
+            raw.get("stop_loss_pct"),
+            "risk_management.stop_loss_pct",
+        )
+        normalized["has_stop_loss_override"] = normalized["stop_loss_pct"] is not None
+
+    if "take_profit_pct" in raw:
+        normalized["take_profit_pct"] = _coerce_pct_value(
+            raw.get("take_profit_pct"),
+            "risk_management.take_profit_pct",
+        )
+        normalized["has_take_profit_override"] = normalized["take_profit_pct"] is not None
+
+    if "trailing_tp" in raw:
+        trailing_raw = raw.get("trailing_tp")
+        if trailing_raw is None:
+            normalized["has_trailing_override"] = True
+            normalized["trailing_cfg"] = None
+            return normalized
+        if not isinstance(trailing_raw, dict):
+            raise TypeError("risk_management.trailing_tp must be a JSON object.")
+
+        activate_at_pct = _coerce_pct_value(
+            trailing_raw.get("activate_at_pct"),
+            "risk_management.trailing_tp.activate_at_pct",
+        )
+        if activate_at_pct is None:
+            raise ValueError("risk_management.trailing_tp.activate_at_pct is required.")
+
+        lock_in_pct = _coerce_pct_value(
+            trailing_raw.get("lock_in_pct", 0),
+            "risk_management.trailing_tp.lock_in_pct",
+            allow_zero=True,
+        )
+        hard_tp_pct = _coerce_pct_value(
+            trailing_raw.get("hard_tp_pct"),
+            "risk_management.trailing_tp.hard_tp_pct",
+        ) if "hard_tp_pct" in trailing_raw and trailing_raw.get("hard_tp_pct") is not None else None
+
+        if lock_in_pct > activate_at_pct:
+            raise ValueError(
+                "risk_management.trailing_tp.lock_in_pct must be <= activate_at_pct."
+            )
+        if hard_tp_pct is not None and hard_tp_pct < activate_at_pct:
+            raise ValueError(
+                "risk_management.trailing_tp.hard_tp_pct must be >= activate_at_pct."
+            )
+
+        normalized["trailing_cfg"] = {
+            "n": activate_at_pct / 100.0,
+            "z": lock_in_pct / 100.0,
+            "k": hard_tp_pct / 100.0 if hard_tp_pct is not None else None,
+        }
+        normalized["has_trailing_override"] = True
+
+    return normalized
+
+def _derive_price_col(base_col: str, field: str) -> str | None:
+    if base_col.endswith("_close"):
+        return f"{base_col[:-len('_close')]}_{field}"
+    if base_col.endswith("_close_kalman"):
+        return f"{base_col[:-len('_close_kalman')]}_{field}"
+    return None
+
+
 def compute_sl_dist_long(df: pd.DataFrame, i: int, entry_price: float) -> float:
-    """
-    Return positive sl_dist in price units.
-    Replace with your schema, e.g.:
-      sl_price = recent_swing_low - 5
-      sl_dist = entry_price - sl_price
-    """
-    sl_dist = 10.0
+    low_col = _derive_price_col(PRICE_COL, "low")
+    high_col = _derive_price_col(PRICE_COL, "high")
+    close_col = _derive_price_col(PRICE_COL, "close") or PRICE_COL
+
+    dist_candidates = []
+
+    if low_col in df.columns:
+        swing_start = max(0, i - int(SL_SWING_LOOKBACK) + 1)
+        swing_window = pd.to_numeric(df[low_col].iloc[swing_start:i + 1], errors="coerce")
+        swing_low = swing_window.min()
+        if pd.notna(swing_low):
+            dist_candidates.append(float(entry_price - float(swing_low) + float(SL_BUFFER_UNITS)))
+
+    if high_col in df.columns and low_col in df.columns and close_col in df.columns:
+        atr_start = max(0, i - int(SL_ATR_LOOKBACK) + 1)
+        highs = pd.to_numeric(df[high_col].iloc[atr_start:i + 1], errors="coerce")
+        lows = pd.to_numeric(df[low_col].iloc[atr_start:i + 1], errors="coerce")
+        prev_close = pd.to_numeric(df[close_col].shift(1).iloc[atr_start:i + 1], errors="coerce")
+
+        true_range = pd.concat(
+            [
+                (highs - lows).abs(),
+                (highs - prev_close).abs(),
+                (lows - prev_close).abs(),
+            ],
+            axis=1,
+        ).max(axis=1, skipna=True)
+        atr = true_range.dropna().mean()
+        if pd.notna(atr):
+            dist_candidates.append(float(SL_ATR_MULT) * float(atr))
+
+    finite_candidates = [d for d in dist_candidates if np.isfinite(d) and d > 0]
+    sl_dist = max(finite_candidates) if finite_candidates else float(SL_DEFAULT_DIST)
     return float(np.clip(sl_dist, SL_MIN, SL_MAX))
 
 # ============================================================
 # Trade factory
 # ============================================================
-def new_trade(trade_id, entry_i, entry_price, qty, sl_price, tp_price, trailing_cfg):
+def new_trade(trade_id, entry_i, entry_price, qty, sl_price, tp_price, trailing_cfg, fee_entry):
     return {
         "trade_id": int(trade_id),
         "entry_i": int(entry_i),
@@ -1766,6 +2320,7 @@ def new_trade(trade_id, entry_i, entry_price, qty, sl_price, tp_price, trailing_
         "qty": float(qty),
         "sl_price": float(sl_price),
         "tp_price": float(tp_price) if tp_price is not None else None,
+        "fee_entry": float(fee_entry),
 
         # Trailing state
         "trailing": trailing_cfg,            # {"n":..,"z":..,"k":..} or None
@@ -1781,7 +2336,14 @@ def new_trade(trade_id, entry_i, entry_price, qty, sl_price, tp_price, trailing_
 # ============================================================
 # Backtest
 # ============================================================
-def run_backtest(all_data_df: pd.DataFrame):
+def run_backtest(all_data_df: pd.DataFrame, strategy_payload=None):
+    strategy = parse_strategy_payload(strategy_payload) if strategy_payload is not None else {}
+    risk_management = normalize_strategy_risk_management(strategy)
+    active_conditions = strategy.get("active_conditions", {}) if isinstance(strategy, dict) else {}
+    has_runtime_buy = has_active_condition_groups(active_conditions, "buy")
+    has_runtime_exit = has_active_condition_groups(active_conditions, "exit")
+    use_legacy_active_scalein = ACTIVE_SCALEIN_ENABLE and not has_runtime_buy
+
     df = all_data_df.copy()
     for c in [PRICE_COL, "entry_allowed", "pause_allowed", "exit_allowed"]:
         if c not in df.columns:
@@ -1790,23 +2352,19 @@ def run_backtest(all_data_df: pd.DataFrame):
     price = df[PRICE_COL].to_numpy(dtype=float)
     entry_allowed = df["entry_allowed"].to_numpy(dtype=bool)
     pause_allowed = df["pause_allowed"].to_numpy(dtype=bool)
-    exit_allowed  = df["exit_allowed"].to_numpy(dtype=bool)
+    exit_allowed = df["exit_allowed"].to_numpy(dtype=bool)
 
-    # portfolio state
     cash = float(START_EQUITY)
     realized_pnl = 0.0
     peak_equity = float(START_EQUITY)
     halted = False
 
     open_trades = []
-    closed_trades = []  # tuples for speed
-
-    # setup gating
+    closed_trades = []
     setup_active = False
     setup_entry_i = None
     setup_trade_count = 0
 
-    # curves
     N = len(df)
     equity_curve = np.full(N, np.nan, dtype=float)
     open_pnl_curve = np.full(N, np.nan, dtype=float)
@@ -1814,6 +2372,7 @@ def run_backtest(all_data_df: pd.DataFrame):
     free_margin_curve = np.full(N, np.nan, dtype=float)
     margin_level_curve = np.full(N, np.nan, dtype=float)
     open_trades_curve = np.full(N, np.nan, dtype=float)
+    realized_pnl_curve = np.full(N, np.nan, dtype=float)
 
     trade_id_seq = 1
 
@@ -1864,6 +2423,7 @@ def run_backtest(all_data_df: pd.DataFrame):
                 exit_px,
                 tr["qty"],
                 pnl,
+                tr["fee_entry"],
                 fee_exit,
                 reason,
             ))
@@ -1874,7 +2434,7 @@ def run_backtest(all_data_df: pd.DataFrame):
         setup_trade_count = 0
 
     def try_open_trade(i: int, reason: str) -> bool:
-        nonlocal cash, trade_id_seq, setup_active, setup_entry_i, setup_trade_count
+        nonlocal cash, realized_pnl, trade_id_seq, setup_active, setup_entry_i, setup_trade_count
 
         if halted:
             return False
@@ -1884,17 +2444,25 @@ def run_backtest(all_data_df: pd.DataFrame):
         entry_raw = float(price[i])
         entry_px = apply_fill_price(entry_raw, "buy")
 
-        # SL/TP
-        sl_dist = compute_sl_dist_long(df, i, entry_px)
+        if risk_management["has_stop_loss_override"]:
+            sl_dist = entry_px * (float(risk_management["stop_loss_pct"]) / 100.0)
+        else:
+            sl_dist = compute_sl_dist_long(df, i, entry_px)
         if not np.isfinite(sl_dist) or sl_dist <= 0:
             return False
 
         sl_price = entry_px - sl_dist
+        if risk_management["has_take_profit_override"]:
+            tp_price = entry_px * (1.0 + float(risk_management["take_profit_pct"]) / 100.0)
+        elif risk_management["has_trailing_override"]:
+            tp_price = None
+        else:
+            tp_price = entry_px + (TP_R_MULT * sl_dist) if TP_R_MULT is not None else None
 
-        # static TP price (optional; trailing may override exit behavior)
-        tp_price = entry_px + (TP_R_MULT * sl_dist) if TP_R_MULT is not None else None
+        trailing_cfg = TRAIL
+        if risk_management["has_trailing_override"]:
+            trailing_cfg = risk_management["trailing_cfg"]
 
-        # position sizing from risk
         mark_price = float(price[i])
         open_pnl = calc_open_pnl(mark_price)
         equity = cash + open_pnl
@@ -1908,7 +2476,6 @@ def run_backtest(all_data_df: pd.DataFrame):
         if not np.isfinite(qty) or qty <= 0:
             return False
 
-        # margin check
         used_margin = calc_used_margin(mark_price)
         equity = cash + calc_open_pnl(mark_price)
         free_margin = equity - used_margin
@@ -1918,18 +2485,16 @@ def run_backtest(all_data_df: pd.DataFrame):
         if required_margin > free_margin * float(SAFETY_FACTOR):
             return False
 
-        # entry fee
         fee_entry = fee_from_notional(notional)
         if cash - fee_entry < 0:
             return False
         cash -= fee_entry
+        realized_pnl -= fee_entry
 
-        # open trade
-        tr = new_trade(trade_id_seq, i, entry_px, qty, sl_price, tp_price, TRAIL)
+        tr = new_trade(trade_id_seq, i, entry_px, qty, sl_price, tp_price, trailing_cfg, fee_entry)
         trade_id_seq += 1
         open_trades.append(tr)
 
-        # setup gating
         if not setup_active:
             setup_active = True
             setup_entry_i = i
@@ -1939,24 +2504,13 @@ def run_backtest(all_data_df: pd.DataFrame):
 
         return True
 
-    def update_trailing_and_check_exit(i: int, mark_px: float) -> str | None:
-        """
-        Updates per-trade peak/trailing stop. Returns exit_reason if should close all.
-        Priority:
-          1) Fixed trailing TP k% (if set and reached)
-          2) Trailing stop hit (if active)
-          3) Static TP hit (optional)
-          4) Static SL hit
-        Phase-1: if ANY trade triggers, close_all.
-        """
+    def update_trailing_and_check_exit(mark_px: float) -> str | None:
         if not open_trades:
             return None
 
-        # compute avg entry for optional global decisions (not needed here)
         for tr in open_trades:
             entry = tr["entry_price"]
 
-            # update peak and mfe/mae
             if mark_px > tr["peak_price"]:
                 tr["peak_price"] = float(mark_px)
 
@@ -1966,38 +2520,30 @@ def run_backtest(all_data_df: pd.DataFrame):
             tr["mfe"] = max(tr["mfe"], (tr["peak_price"] - entry))
             tr["mae"] = min(tr["mae"], (mark_px - entry))
 
-            # trailing logic
             cfg = tr["trailing"]
             if cfg is not None:
                 n = cfg["n"]
                 z = cfg["z"]
                 k = cfg.get("k", None)
 
-                # hard TP at k%
                 if (k is not None) and (ret_pct >= k):
                     return "TRAIL_TP_K"
 
-                # activate trailing at n%
                 if (not tr["trailing_active"]) and (peak_ret_pct >= n):
                     tr["trailing_active"] = True
-                    # at activation, stop guarantees z%
                     tr["trail_stop_price"] = entry * (1.0 + z)
 
-                # once active: update stop only when peak increases (implicit)
                 if tr["trailing_active"]:
-                    gap = n - z  # constant gap from peak (in pct)
+                    gap = n - z
                     stop_pct = peak_ret_pct - gap
                     stop_price = entry * (1.0 + stop_pct)
 
-                    # move only upward
                     if tr["trail_stop_price"] is None or stop_price > tr["trail_stop_price"]:
                         tr["trail_stop_price"] = float(stop_price)
 
-                    # stop hit?
                     if mark_px <= float(tr["trail_stop_price"]):
                         return "TRAIL_STOP_HIT"
 
-            # static TP/SL (optional)
             if tr["tp_price"] is not None and mark_px >= float(tr["tp_price"]):
                 return "TP_HIT"
             if mark_px <= float(tr["sl_price"]):
@@ -2007,16 +2553,15 @@ def run_backtest(all_data_df: pd.DataFrame):
 
     for i in range(N):
         mark_px = float(price[i])
-
-        # mark-to-market + risk stats
         open_pnl = calc_open_pnl(mark_px)
         used_margin = calc_used_margin(mark_px)
         equity = cash + open_pnl
         free_margin = equity - used_margin
         margin_level = np.inf if used_margin <= 0 else (equity / used_margin)
+        avg_entry = avg_entry_price()
 
         peak_equity = max(peak_equity, equity)
-        dd_pct = 0.0 if peak_equity <= 0 else (peak_equity - equity) / peak_equity
+        dd_pct = 0.0 if peak_equity <= 0 else ((peak_equity - equity) / peak_equity) * 100.0
 
         equity_curve[i] = equity
         open_pnl_curve[i] = open_pnl
@@ -2024,46 +2569,63 @@ def run_backtest(all_data_df: pd.DataFrame):
         free_margin_curve[i] = free_margin
         margin_level_curve[i] = margin_level
         open_trades_curve[i] = len(open_trades)
+        realized_pnl_curve[i] = realized_pnl
 
-        # HARD POLICY: max drawdown
+        row = df.iloc[i]
+        runtime_state = {
+            "rt_equity": float(equity),
+            "rt_cash": float(cash),
+            "rt_used_margin": float(used_margin),
+            "rt_free_margin": float(free_margin),
+            "rt_margin_level": float(margin_level),
+            "rt_open_trades": int(len(open_trades)),
+            "rt_open_pnl": float(open_pnl),
+            "rt_realized_pnl": float(realized_pnl),
+            "rt_avg_entry_price": float(avg_entry) if avg_entry is not None else np.nan,
+            "rt_bars_since_setup_entry": float(i - setup_entry_i) if setup_active and setup_entry_i is not None else np.nan,
+            "rt_setup_active": bool(setup_active),
+            "rt_setup_entry_index": int(setup_entry_i) if setup_entry_i is not None else -1,
+        }
+
         if (not halted) and (dd_pct > float(MAX_DRAWDOWN_PCT)):
             close_all(i, reason="FORCED_MAX_DD")
             halted = True
             continue
 
-        # Strategy exit closes all
-        if exit_allowed[i] and open_trades:
-            close_all(i, reason="EXIT_SIGNAL")
+        active_exit_signal = False
+        if open_trades and has_runtime_exit:
+            active_exit_signal = eval_active_condition_action(active_conditions, "exit", row, runtime_state)
+
+        if open_trades and (exit_allowed[i] or active_exit_signal):
+            reason = "ACTIVE_EXIT_SIGNAL" if active_exit_signal and not exit_allowed[i] else "EXIT_SIGNAL"
+            close_all(i, reason=reason)
             continue
 
-        # Enforce SL/TP/Trailing (can happen even if pause/entry signals etc.)
-        trig = update_trailing_and_check_exit(i, mark_px)
+        trig = update_trailing_and_check_exit(mark_px)
         if trig is not None and open_trades:
             close_all(i, reason=trig)
             continue
 
-        # pause blocks entries
         if pause_allowed[i]:
             continue
 
-        # ACTIVE SCALE-IN example (optional)
-        if ACTIVE_SCALEIN_ENABLE and open_trades and setup_active and setup_entry_i is not None:
+        if has_runtime_buy and open_trades and setup_trade_count < int(MAX_TRADES_PER_SETUP):
+            if eval_active_condition_action(active_conditions, "buy", row, runtime_state):
+                _ = try_open_trade(i, reason="ACTIVE_CONDITION_BUY")
+        elif use_legacy_active_scalein and open_trades and setup_active and setup_entry_i is not None:
             bars_since = i - setup_entry_i
-            aep = avg_entry_price()
             if (
-                aep is not None
+                avg_entry is not None
                 and bars_since <= int(ACTIVE_WINDOW_BARS)
-                and mark_px <= (aep - float(ACTIVE_PRICE_DISCOUNT))
+                and mark_px <= (avg_entry - float(ACTIVE_PRICE_DISCOUNT))
                 and setup_trade_count < int(MAX_TRADES_PER_SETUP)
             ):
                 _ = try_open_trade(i, reason="ACTIVE_SCALE_IN")
 
-        # Base entry
         if entry_allowed[i] and (not halted):
             if (not setup_active) or (setup_trade_count < int(MAX_TRADES_PER_SETUP)):
                 _ = try_open_trade(i, reason="ENTRY_SIGNAL")
 
-    # Close remaining at end
     if open_trades:
         close_all(N - 1, reason="EOD_CLOSE")
 
@@ -2077,32 +2639,46 @@ def run_backtest(all_data_df: pd.DataFrame):
             "exit_price",
             "qty",
             "pnl_raw",
+            "fee_entry",
             "fee_exit",
             "exit_reason",
         ],
     )
     if len(trades_df) > 0:
-        trades_df["pnl_net_approx"] = trades_df["pnl_raw"] - trades_df["fee_exit"]
+        trades_df["fee_total"] = trades_df["fee_entry"] + trades_df["fee_exit"]
+        trades_df["pnl_net_approx"] = trades_df["pnl_raw"] - trades_df["fee_total"]
 
-    curve_df = pd.DataFrame({
-        "equity": equity_curve,
-        "open_pnl": open_pnl_curve,
-        "used_margin": used_margin_curve,
-        "free_margin": free_margin_curve,
-        "margin_level": margin_level_curve,
-        "open_trades": open_trades_curve,
-    }, index=df.index)
+    curve_df = pd.DataFrame(
+        {
+            "equity": equity_curve,
+            "open_pnl": open_pnl_curve,
+            "used_margin": used_margin_curve,
+            "free_margin": free_margin_curve,
+            "margin_level": margin_level_curve,
+            "open_trades": open_trades_curve,
+            "realized_pnl": realized_pnl_curve,
+        },
+        index=df.index,
+    )
 
     return trades_df, curve_df
 
-# ============================
-# RUN
-# ============================
-trades_df, curve_df = run_backtest(all_data_df)
+def main(strategy_payload=None):
+    strategy_result = strategy_payload
+    if strategy_result is None:
+        strategy_result = request_strategy_from_llm(user_prompt, system_prompt)
 
-print("Closed trades:", len(trades_df))
-print("Final equity:", float(curve_df["equity"].iloc[-1]))
-print("Total pnl:", float(curve_df["equity"].iloc[-1] - START_EQUITY))
+    print(strategy_result)
+    strategy, results_df, all_data_df = build_backtest_inputs(strategy_result)
+    trades_df, curve_df = run_backtest(all_data_df, strategy_payload=strategy)
 
-print(trades_df.head(50))
+    print("Closed trades:", len(trades_df))
+    print("Final equity:", float(curve_df["equity"].iloc[-1]))
+    print("Total pnl:", float(curve_df["equity"].iloc[-1] - START_EQUITY))
+    print(trades_df.head(50))
 
+    return strategy, results_df, all_data_df, trades_df, curve_df
+
+
+if __name__ == "__main__":
+    strategy, results_df, all_data_df, trades_df, curve_df = main()
