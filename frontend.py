@@ -10,6 +10,8 @@ import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 
+import dsl_editor_assistant
+
 
 DEFAULT_PROMPT = (
     "go long once when rsi goes to normal coming from underbought "
@@ -137,6 +139,9 @@ STRATEGY_TEMPLATES = {
         "exit_if": [],
         "risk_management": {
             "stop_loss_pct": 3,
+            "max_daily_loss_pct": 4,
+            "max_weekly_loss_pct": 8,
+            "max_monthly_loss_pct": 12,
             "trailing_tp": {
                 "activate_at_pct": 2,
                 "lock_in_pct": 0,
@@ -151,7 +156,7 @@ TEMPLATE_DESCRIPTIONS = {
     "EMA Cross": "Enter when EMA 9 crosses above EMA 21.",
     "Trend + RSI Filter": "Trend filter with close > SMA 50 and RSI >= 55.",
     "Scale-In Pullback": "Initial EMA trend entry with active scale-in on pullbacks.",
-    "Risk-Managed Recovery": "RSI recovery entry with per-strategy stop loss and trailing take-profit rules.",
+    "Risk-Managed Recovery": "RSI recovery entry with per-strategy SL/TP and daily, weekly, monthly loss guards.",
 }
 
 EDITOR_THEMES = {
@@ -181,9 +186,24 @@ EDITOR_THEMES = {
     },
 }
 
+LLM_MODEL_OPTIONS = {
+    "gpt-5": "Highest quality and strongest reasoning, but usually the slowest.",
+    "gpt-5-mini": "Balanced default for faster iteration with good reliability.",
+    "gpt-5-nano": "Fastest and cheapest, but weakest on complex strategy logic.",
+}
+
+REASONING_EFFORT_OPTIONS = {
+    "minimal": "Fastest iteration with the smallest completion-token budget.",
+    "low": "Faster than default with a bit more care and a larger token budget.",
+    "medium": "Balanced reliability, speed, and completion-token budget.",
+    "high": "Slowest, with the largest token budget for tricky prompts.",
+}
+
 DEFAULT_TEMPLATE_NAME = "RSI Recovery"
 DEFAULT_STRATEGY = STRATEGY_TEMPLATES[DEFAULT_TEMPLATE_NAME]
 DEFAULT_EDITOR_THEME = "Mint Light"
+DEFAULT_LLM_MODEL = "gpt-5"
+DEFAULT_REASONING_EFFORT = "minimal"
 
 
 st.set_page_config(page_title="PocketQuant Backtester", layout="wide")
@@ -216,8 +236,8 @@ def ensure_editor_state():
     if "strategy_json_text" not in st.session_state:
         text = pretty_json(DEFAULT_STRATEGY)
         st.session_state.strategy_json_text = text
-        st.session_state.strategy_json_editor = text
-        st.session_state.strategy_json_fallback = text
+    if "strategy_json_version" not in st.session_state:
+        st.session_state.strategy_json_version = 0
     if "user_prompt_text" not in st.session_state:
         st.session_state.user_prompt_text = DEFAULT_PROMPT
         st.session_state.user_prompt_editor = DEFAULT_PROMPT
@@ -232,13 +252,32 @@ def ensure_editor_state():
         st.session_state.selected_editor_theme = DEFAULT_EDITOR_THEME
     if "selected_prompt_theme" not in st.session_state:
         st.session_state.selected_prompt_theme = DEFAULT_EDITOR_THEME
+    if "selected_llm_model" not in st.session_state:
+        st.session_state.selected_llm_model = DEFAULT_LLM_MODEL
+    if "selected_reasoning_effort" not in st.session_state:
+        st.session_state.selected_reasoning_effort = DEFAULT_REASONING_EFFORT
+    if "dsl_copilot_messages" not in st.session_state:
+        st.session_state.dsl_copilot_messages = []
+    if "dsl_copilot_input_version" not in st.session_state:
+        st.session_state.dsl_copilot_input_version = 0
 
 
 def load_template_into_state(template_name: str):
     text = pretty_json(STRATEGY_TEMPLATES[template_name])
-    st.session_state.strategy_json_text = text
-    st.session_state.strategy_json_editor = text
-    st.session_state.strategy_json_fallback = text
+    replace_strategy_editor_text(text)
+
+
+def replace_strategy_editor_text(text: str):
+    normalized_text = str(text).strip()
+    if normalized_text:
+        normalized_text = pretty_json(json.loads(normalized_text))
+    st.session_state.strategy_json_text = normalized_text
+    st.session_state.strategy_json_version += 1
+
+
+def clear_dsl_copilot_state():
+    st.session_state.dsl_copilot_messages = []
+    st.session_state.dsl_copilot_input_version += 1
 
 
 def build_retry_prompt(base_prompt: str, feedback: str) -> str:
@@ -377,6 +416,9 @@ def render_strategy_tutorial():
                         "exit_if": [],
                         "risk_management": {
                             "stop_loss_pct": 3,
+                            "max_daily_loss_pct": 4,
+                            "max_weekly_loss_pct": 8,
+                            "max_monthly_loss_pct": 12,
                             "trailing_tp": {
                                 "activate_at_pct": 2,
                                 "lock_in_pct": 0,
@@ -422,6 +464,9 @@ def render_strategy_tutorial():
                 Optional top-level `risk_management`:
                 - `risk_management.stop_loss_pct`
                 - `risk_management.take_profit_pct`
+                - `risk_management.max_daily_loss_pct`
+                - `risk_management.max_weekly_loss_pct`
+                - `risk_management.max_monthly_loss_pct`
                 - `risk_management.trailing_tp.activate_at_pct`
                 - `risk_management.trailing_tp.lock_in_pct`
                 - `risk_management.trailing_tp.hard_tp_pct`
@@ -564,11 +609,15 @@ def render_strategy_tutorial():
                 `risk_management` examples:
                 - `stop_loss_pct: 3`
                 - `take_profit_pct: 6`
+                - `max_daily_loss_pct: 4`
+                - `max_weekly_loss_pct: 8`
+                - `max_monthly_loss_pct: 12`
                 - `trailing_tp.activate_at_pct: 2`
                 - `trailing_tp.lock_in_pct: 0`
                 - `trailing_tp.hard_tp_pct: 8`
 
                 Use `risk_management` for per-strategy SL / TP.
+                The daily / weekly / monthly loss guards close open trades and block new entries until the next period.
                 Use `active_conditions` for open-trade logic like scaling in or exiting while a setup is active.
                 """
             )
@@ -605,12 +654,14 @@ def render_natural_language_tutorial():
                 - `Enter when ...`
                 - `Use stop loss at ...`
                 - `Use take profit at ... or trailing take profit activating at ...`
+                - `Optionally set max daily / weekly / monthly loss at ...`
                 - `Optionally scale in / exit if ...`
                 """
             )
             st.code(
                 "Go long when RSI goes below 30 and buy when it crosses back above 30. "
-                "Use stop loss at 3 percent and trailing take profit activating at 2 percent.",
+                "Use stop loss at 3 percent, trailing take profit activating at 2 percent, "
+                "and max daily loss at 4 percent.",
                 language="text",
             )
 
@@ -623,13 +674,14 @@ def render_natural_language_tutorial():
                 - give the threshold
                 - define the trigger precisely
                 - define risk in percentages or points
+                - add session or period loss guards if you want kill-switch behavior
                 - add runtime rules only if you really need them
 
                 Weak:
                 - `make me a good trend strategy`
 
                 Strong:
-                - `Go long when price is above the 50 SMA and RSI is at least 55. Enter on the first close after EMA 9 crosses above EMA 21. Use stop loss at 3 percent and take profit at 6 percent.`
+                - `Go long when price is above the 50 SMA and RSI is at least 55. Enter on the first close after EMA 9 crosses above EMA 21. Use stop loss at 3 percent, take profit at 6 percent, and max daily loss at 4 percent.`
 
                 Strong with runtime logic:
                 - `Go long on an EMA 9 above EMA 21 cross. After entry, allow one additional buy within 20 bars if price drops 5 points below average entry price.`
@@ -642,7 +694,7 @@ def render_natural_language_tutorial():
                 A realistic one-week progression:
                 - Day 1: learn to write one clean entry trigger and one risk rule.
                 - Day 2: compare RSI, EMA, and SMA prompts and see how the JSON changes.
-                - Day 3: ask for `take_profit_pct` and `trailing_tp` deliberately and compare trade behavior.
+                - Day 3: ask for `take_profit_pct`, `trailing_tp`, and period loss guards deliberately and compare trade behavior.
                 - Day 4: add one `exit_if` idea like momentum failure or trend break.
                 - Day 5: add one `active_conditions` idea such as scale-in or runtime exit.
                 - Day 6: switch to JSON mode and inspect the exact generated structure.
@@ -656,7 +708,7 @@ def render_natural_language_tutorial():
             st.markdown("Beginner:")
             st.code(
                 "Go long when RSI goes below 30 and buy when it crosses back above 30. "
-                "Use stop loss at 3 percent and take profit at 6 percent.",
+                "Use stop loss at 3 percent, take profit at 6 percent, and max daily loss at 4 percent.",
                 language="text",
             )
 
@@ -664,7 +716,8 @@ def render_natural_language_tutorial():
             st.code(
                 "Go long when close is above SMA 50 and RSI is at least 55. "
                 "Enter on the first EMA 9 above EMA 21 cross. "
-                "Use stop loss at 3 percent and trailing take profit activating at 2 percent with break-even lock.",
+                "Use stop loss at 3 percent, trailing take profit activating at 2 percent with break-even lock, "
+                "and max weekly loss at 8 percent.",
                 language="text",
             )
 
@@ -672,7 +725,8 @@ def render_natural_language_tutorial():
             st.code(
                 "Go long on an EMA 9 above EMA 21 cross. "
                 "After entry, allow one additional buy within 24 bars if price falls 5 points below average entry price. "
-                "Exit if setup momentum fails. Use stop loss at 2.5 percent and hard take profit at 8 percent.",
+                "Exit if setup momentum fails. Use stop loss at 2.5 percent, hard take profit at 8 percent, "
+                "max daily loss at 4 percent, and max monthly loss at 12 percent.",
                 language="text",
             )
 
@@ -695,6 +749,10 @@ def render_natural_language_tutorial():
 
 
 def render_strategy_editor() -> str:
+    editor_version = st.session_state.strategy_json_version
+    ace_widget_key = f"strategy_json_editor_{editor_version}"
+    fallback_widget_key = f"strategy_json_fallback_{editor_version}"
+
     st.subheader("Strategy JSON Editor")
     selected_theme = st.session_state.selected_editor_theme
     theme_config = EDITOR_THEMES[selected_theme]
@@ -710,7 +768,7 @@ def render_strategy_editor() -> str:
             value=st.session_state.strategy_json_text,
             language="json",
             theme=theme_config["ace"],
-            key="strategy_json_editor",
+            key=ace_widget_key,
             keybinding="vscode",
             font_size=14,
             tab_size=2,
@@ -734,10 +792,92 @@ def render_strategy_editor() -> str:
         "Strategy JSON",
         value=st.session_state.strategy_json_text,
         height=520,
-        key="strategy_json_fallback",
+        key=fallback_widget_key,
     )
     st.session_state.strategy_json_text = editor_value
     return editor_value
+
+
+def render_dsl_copilot(current_code: str):
+    with st.container(border=True):
+        input_widget_key = f"dsl_copilot_input_widget_{st.session_state.dsl_copilot_input_version}"
+
+        st.subheader("DSL Copilot")
+        st.caption(
+            "Ask the assistant to explain, debug, or rewrite the strategy JSON. "
+            "It reads the current editor content and can propose a full replacement."
+        )
+
+        header_left, header_right = st.columns([1, 1])
+        with header_left:
+            st.caption(
+                f"Model: `{st.session_state.selected_llm_model}` | "
+                f"Reasoning: `{st.session_state.selected_reasoning_effort}`"
+            )
+        with header_right:
+            if st.button("Clear Chat", use_container_width=True, key="dsl_copilot_clear_chat"):
+                clear_dsl_copilot_state()
+                st.rerun()
+
+        if not st.session_state.dsl_copilot_messages:
+            st.info(
+                "Try: `Add a trailing take profit at 2 percent and keep the entry logic unchanged.`"
+            )
+
+        for idx, message in enumerate(st.session_state.dsl_copilot_messages):
+            role = "assistant" if message["role"] == "assistant" else "user"
+            with st.chat_message(role):
+                st.markdown(message["content"])
+                change_summary = str(message.get("change_summary", "")).strip()
+                if change_summary:
+                    st.caption(change_summary)
+                updated_code = str(message.get("updated_code", "")).strip()
+                if updated_code:
+                    with st.expander("Proposed Strategy JSON", expanded=False):
+                        st.code(updated_code, language="json")
+                    if st.button(
+                        "Apply Proposed Code",
+                        use_container_width=True,
+                        key=f"dsl_copilot_apply_{idx}",
+                    ):
+                        replace_strategy_editor_text(updated_code)
+                        st.rerun()
+
+        st.text_area(
+            "Copilot Chat",
+            height=140,
+            key=input_widget_key,
+            placeholder="Ask for a change, a fix, or an explanation of the current DSL code.",
+        )
+
+        if st.button("Send To Copilot", type="primary", use_container_width=True, key="dsl_copilot_send"):
+            user_message = str(st.session_state.get(input_widget_key, "")).strip()
+            if not user_message:
+                st.warning("Enter a message for the DSL copilot.")
+            else:
+                st.session_state.dsl_copilot_messages.append(
+                    {
+                        "role": "user",
+                        "content": user_message,
+                    }
+                )
+                with st.spinner("DSL copilot is reviewing the current strategy..."):
+                    assistant_response = dsl_editor_assistant.request_dsl_editor_assistant(
+                        current_code=current_code,
+                        conversation=st.session_state.dsl_copilot_messages,
+                        model_name=st.session_state.selected_llm_model,
+                        reasoning_effort=st.session_state.selected_reasoning_effort,
+                    )
+                st.session_state.dsl_copilot_messages.append(
+                    {
+                        "role": "assistant",
+                        "content": assistant_response["reply_markdown"],
+                        "change_summary": assistant_response["change_summary"],
+                        "updated_code": assistant_response["updated_code"],
+                    }
+                )
+                st.session_state.dsl_copilot_input_version += 1
+                st.rerun()
 
 
 def render_prompt_editor() -> str:
@@ -855,6 +995,18 @@ with st.sidebar:
             key="selected_editor_theme",
         )
         st.caption(EDITOR_THEMES[editor_theme]["description"])
+        selected_model = st.selectbox(
+            "AI Model",
+            options=list(LLM_MODEL_OPTIONS.keys()),
+            key="selected_llm_model",
+        )
+        st.caption(LLM_MODEL_OPTIONS[selected_model])
+        selected_reasoning_effort = st.selectbox(
+            "Reasoning Effort",
+            options=list(REASONING_EFFORT_OPTIONS.keys()),
+            key="selected_reasoning_effort",
+        )
+        st.caption(REASONING_EFFORT_OPTIONS[selected_reasoning_effort])
         if st.button("Load Template", use_container_width=True):
             load_template_into_state(template_name)
         user_prompt = DEFAULT_PROMPT
@@ -867,6 +1019,18 @@ with st.sidebar:
             key="selected_prompt_theme",
         )
         st.caption(EDITOR_THEMES[prompt_theme]["description"])
+        selected_model = st.selectbox(
+            "Model",
+            options=list(LLM_MODEL_OPTIONS.keys()),
+            key="selected_llm_model",
+        )
+        st.caption(LLM_MODEL_OPTIONS[selected_model])
+        selected_reasoning_effort = st.selectbox(
+            "Reasoning Effort",
+            options=list(REASONING_EFFORT_OPTIONS.keys()),
+            key="selected_reasoning_effort",
+        )
+        st.caption(REASONING_EFFORT_OPTIONS[selected_reasoning_effort])
         user_prompt = st.session_state.user_prompt_text
         st.caption("Natural language mode requires a working OpenAI API key.")
         st.caption("It can take 1-2 minutes to generate and run a strategy.")
@@ -877,7 +1041,11 @@ with st.sidebar:
 retry_button = False
 if input_mode == "Strategy JSON":
     render_strategy_tutorial()
-    strategy_json_text = render_strategy_editor()
+    editor_col, copilot_col = st.columns([1.75, 1.1], gap="large")
+    with editor_col:
+        strategy_json_text = render_strategy_editor()
+    with copilot_col:
+        render_dsl_copilot(st.session_state.strategy_json_text)
 else:
     user_prompt = render_prompt_editor()
     retry_button = render_retry_panel()
@@ -903,18 +1071,28 @@ if action is not None:
             status.write("Parsing strategy JSON.")
             strategy_payload = json.loads(strategy_json_text)
         else:
+            selected_model = st.session_state.selected_llm_model
+            selected_reasoning_effort = st.session_state.selected_reasoning_effort
             if action == "retry":
-                status.write("Regenerating strategy from feedback with OpenAI.")
+                status.write(
+                    "Regenerating strategy from feedback with OpenAI "
+                    f"using {selected_model} ({selected_reasoning_effort})."
+                )
                 prompt_to_send = build_retry_prompt(
                     st.session_state.user_prompt_text,
                     st.session_state.retry_feedback_text,
                 )
             else:
-                status.write("Generating strategy from natural language with OpenAI.")
+                status.write(
+                    "Generating strategy from natural language with OpenAI "
+                    f"using {selected_model} ({selected_reasoning_effort})."
+                )
                 prompt_to_send = user_prompt
             strategy_payload = backtester.request_strategy_from_llm(
                 prompt_to_send,
                 backtester.system_prompt,
+                model_name=selected_model,
+                reasoning_effort=selected_reasoning_effort,
             )
             if action == "retry":
                 status.write("Strategy regeneration completed.")

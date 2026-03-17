@@ -183,6 +183,9 @@ A strategy may optionally include a top-level risk_management block:
 "risk_management": {
   "stop_loss_pct": 3,
   "take_profit_pct": 6,
+  "max_daily_loss_pct": 4,
+  "max_weekly_loss_pct": 8,
+  "max_monthly_loss_pct": 12,
   "trailing_tp": {
     "activate_at_pct": 2,
     "lock_in_pct": 0,
@@ -193,6 +196,9 @@ A strategy may optionally include a top-level risk_management block:
 Meaning:
 - stop_loss_pct: stop loss distance in percent from entry price.
 - take_profit_pct: fixed take profit distance in percent from entry price.
+- max_daily_loss_pct: maximum allowed loss from the start of the current day in percent.
+- max_weekly_loss_pct: maximum allowed loss from the start of the current week in percent.
+- max_monthly_loss_pct: maximum allowed loss from the start of the current month in percent.
 - trailing_tp.activate_at_pct: start trailing once profit reaches this percent.
 - trailing_tp.lock_in_pct: once trailing activates, guarantee at least this profit percent.
 - trailing_tp.hard_tp_pct: optional hard take-profit percent cap.
@@ -202,6 +208,10 @@ Rules:
 - if the user asks for trailing tp without a lock-in level, default lock_in_pct to 0.
 - if the user asks for a fixed tp like "take profit at 6%", use take_profit_pct: 6.
 - if the user asks for "sl at 3%" use stop_loss_pct: 3.
+- if the user asks for "max daily loss 4%" use max_daily_loss_pct: 4.
+- if the user asks for "max weekly loss 8%" use max_weekly_loss_pct: 8.
+- if the user asks for "max monthly loss 12%" use max_monthly_loss_pct: 12.
+- if a daily/weekly/monthly loss limit is hit, the strategy closes open trades and does not open new ones until the next period begins.
 
 
 examples:
@@ -334,20 +344,62 @@ import pandas as pd
 # --- Grundkonfiguration ---
 MODEL_NAME = "gpt-5"
 TEMPERATURE = 1
-max_completion_tokens = 1500
 USE_DATA_SHARING = True   # True = 2.5 Mio Tokens/Tag gratis, False = privat
 OPENAI_REQUEST_TIMEOUT_SECONDS = 300
 OPENAI_REQUEST_MAX_RETRIES = 3
 OPENAI_RETRY_BACKOFF_SECONDS = 5
 OPENAI_REASONING_EFFORT = "minimal"
 OPENAI_RESPONSE_FORMAT = {"type": "json_object"}
+OPENAI_MODEL_OPTIONS = ("gpt-5", "gpt-5-mini", "gpt-5-nano")
+OPENAI_REASONING_OPTIONS = ("minimal", "low", "medium", "high")
+# OpenAI recommends reserving at least 25k tokens when experimenting with reasoning models.
+OPENAI_MAX_COMPLETION_TOKENS_BY_REASONING = {
+    "minimal": 4000,
+    "low": 8000,
+    "medium": 16000,
+    "high": 25000,
+}
 
-def request_strategy_from_llm(user_prompt_text: str, system_prompt_text: str) -> str:
+def _resolve_openai_generation_settings(
+    model_name: str | None = None,
+    reasoning_effort: str | None = None,
+) -> tuple[str, str, int]:
+    resolved_model = str(model_name or MODEL_NAME).strip()
+    resolved_reasoning_effort = str(reasoning_effort or OPENAI_REASONING_EFFORT).strip().lower()
+
+    if resolved_model not in OPENAI_MODEL_OPTIONS:
+        raise ValueError(
+            f"Unsupported model '{resolved_model}'. Choose one of: {', '.join(OPENAI_MODEL_OPTIONS)}."
+        )
+    if resolved_reasoning_effort not in OPENAI_REASONING_OPTIONS:
+        raise ValueError(
+            "Unsupported reasoning effort "
+            f"'{resolved_reasoning_effort}'. Choose one of: {', '.join(OPENAI_REASONING_OPTIONS)}."
+        )
+
+    resolved_max_completion_tokens = OPENAI_MAX_COMPLETION_TOKENS_BY_REASONING[resolved_reasoning_effort]
+    return resolved_model, resolved_reasoning_effort, resolved_max_completion_tokens
+
+
+def request_strategy_from_llm(
+    user_prompt_text: str,
+    system_prompt_text: str,
+    model_name: str | None = None,
+    reasoning_effort: str | None = None,
+) -> str:
     api_key = load_openai_api_key()
     if not api_key:
         raise EnvironmentError(
             "OPENAI_API_KEY is not set. Export it or add it to settings.json before running the backtester."
         )
+    (
+        resolved_model,
+        resolved_reasoning_effort,
+        resolved_max_completion_tokens,
+    ) = _resolve_openai_generation_settings(
+        model_name=model_name,
+        reasoning_effort=reasoning_effort,
+    )
 
     extra_args = {}
     if not USE_DATA_SHARING:
@@ -360,25 +412,35 @@ def request_strategy_from_llm(user_prompt_text: str, system_prompt_text: str) ->
             api_key=api_key,
             user_prompt_text=user_prompt_text,
             system_prompt_text=system_prompt_text,
+            model_name=resolved_model,
+            reasoning_effort=resolved_reasoning_effort,
+            max_completion_tokens=resolved_max_completion_tokens,
             extra_args=extra_args,
         )
 
     client = OpenAI(api_key=api_key)
     response = client.chat.completions.create(
-        model=MODEL_NAME,
+        model=resolved_model,
         messages=[
             {"role": "system", "content": system_prompt_text},
             {"role": "user", "content": user_prompt_text},
         ],
         temperature=TEMPERATURE,
-        max_completion_tokens=max_completion_tokens,
-        reasoning_effort=OPENAI_REASONING_EFFORT,
+        max_completion_tokens=resolved_max_completion_tokens,
+        reasoning_effort=resolved_reasoning_effort,
         response_format=OPENAI_RESPONSE_FORMAT,
         **extra_args,
     )
     content = extract_message_content(response.choices[0].message.content)
     if not content:
-        raise ValueError("Model returned an empty strategy payload.")
+        finish_reason = getattr(response.choices[0], "finish_reason", None)
+        raise ValueError(
+            "Model returned an empty strategy payload "
+            f"(finish_reason={finish_reason}, model={resolved_model}, "
+            f"reasoning_effort={resolved_reasoning_effort}, "
+            f"max_completion_tokens={resolved_max_completion_tokens}). "
+            "Try a lower reasoning effort, a faster model, or simplify the prompt."
+        )
     return content
 
 
@@ -440,20 +502,23 @@ def request_strategy_via_http(
     api_key: str,
     user_prompt_text: str,
     system_prompt_text: str,
+    model_name: str,
+    reasoning_effort: str,
+    max_completion_tokens: int,
     extra_args: dict | None = None,
 ) -> str:
     import urllib.error
     import urllib.request
 
     payload = {
-        "model": MODEL_NAME,
+        "model": model_name,
         "messages": [
             {"role": "system", "content": system_prompt_text},
             {"role": "user", "content": user_prompt_text},
         ],
         "temperature": TEMPERATURE,
-        "max_completion_tokens": max_completion_tokens,
-        "reasoning_effort": OPENAI_REASONING_EFFORT,
+        "max_completion_tokens": int(max_completion_tokens),
+        "reasoning_effort": reasoning_effort,
         "response_format": OPENAI_RESPONSE_FORMAT,
     }
     if extra_args:
@@ -500,7 +565,14 @@ def request_strategy_via_http(
     parsed = json.loads(body)
     content = extract_message_content(parsed.get("choices", [{}])[0].get("message", {}).get("content"))
     if not content:
-        raise ValueError(f"Model returned an empty strategy payload: {parsed}")
+        finish_reason = parsed.get("choices", [{}])[0].get("finish_reason")
+        raise ValueError(
+            "Model returned an empty strategy payload "
+            f"(finish_reason={finish_reason}, model={model_name}, "
+            f"reasoning_effort={reasoning_effort}, "
+            f"max_completion_tokens={max_completion_tokens}). "
+            "Try a lower reasoning effort, a faster model, or simplify the prompt."
+        )
     return content
 
 
@@ -2192,6 +2264,9 @@ def normalize_strategy_risk_management(strategy: dict | None) -> dict:
     normalized = {
         "stop_loss_pct": None,
         "take_profit_pct": None,
+        "max_daily_loss_pct": None,
+        "max_weekly_loss_pct": None,
+        "max_monthly_loss_pct": None,
         "trailing_cfg": None,
         "has_stop_loss_override": False,
         "has_take_profit_override": False,
@@ -2207,6 +2282,13 @@ def normalize_strategy_risk_management(strategy: dict | None) -> dict:
     if not isinstance(raw, dict):
         raise TypeError("risk_management must be a JSON object.")
 
+    def _get_pct_with_aliases(primary_key: str, *alias_keys: str):
+        candidate_keys = (primary_key, *alias_keys)
+        for key in candidate_keys:
+            if key in raw:
+                return raw.get(key)
+        return None
+
     if "stop_loss_pct" in raw:
         normalized["stop_loss_pct"] = _coerce_pct_value(
             raw.get("stop_loss_pct"),
@@ -2220,6 +2302,27 @@ def normalize_strategy_risk_management(strategy: dict | None) -> dict:
             "risk_management.take_profit_pct",
         )
         normalized["has_take_profit_override"] = normalized["take_profit_pct"] is not None
+
+    daily_limit_raw = _get_pct_with_aliases("max_daily_loss_pct", "max_daily_loss")
+    if daily_limit_raw is not None:
+        normalized["max_daily_loss_pct"] = _coerce_pct_value(
+            daily_limit_raw,
+            "risk_management.max_daily_loss_pct",
+        )
+
+    weekly_limit_raw = _get_pct_with_aliases("max_weekly_loss_pct", "max_weekly_loss")
+    if weekly_limit_raw is not None:
+        normalized["max_weekly_loss_pct"] = _coerce_pct_value(
+            weekly_limit_raw,
+            "risk_management.max_weekly_loss_pct",
+        )
+
+    monthly_limit_raw = _get_pct_with_aliases("max_monthly_loss_pct", "max_monthly_loss")
+    if monthly_limit_raw is not None:
+        normalized["max_monthly_loss_pct"] = _coerce_pct_value(
+            monthly_limit_raw,
+            "risk_management.max_monthly_loss_pct",
+        )
 
     if "trailing_tp" in raw:
         trailing_raw = raw.get("trailing_tp")
@@ -2264,6 +2367,20 @@ def normalize_strategy_risk_management(strategy: dict | None) -> dict:
         normalized["has_trailing_override"] = True
 
     return normalized
+
+
+def _period_key_from_timestamp(timestamp, horizon: str) -> str | None:
+    if not isinstance(timestamp, pd.Timestamp):
+        return None
+
+    if horizon == "daily":
+        return timestamp.strftime("%Y-%m-%d")
+    if horizon == "weekly":
+        iso = timestamp.isocalendar()
+        return f"{iso.year}-W{iso.week:02d}"
+    if horizon == "monthly":
+        return timestamp.strftime("%Y-%m")
+    raise ValueError(f"Unsupported period horizon: {horizon}")
 
 def _derive_price_col(base_col: str, field: str) -> str | None:
     if base_col.endswith("_close"):
@@ -2349,6 +2466,18 @@ def run_backtest(all_data_df: pd.DataFrame, strategy_payload=None):
         if c not in df.columns:
             raise KeyError(f"Missing required column: {c}")
 
+    period_loss_limits = {
+        "daily": risk_management["max_daily_loss_pct"],
+        "weekly": risk_management["max_weekly_loss_pct"],
+        "monthly": risk_management["max_monthly_loss_pct"],
+    }
+    has_period_loss_limits = any(limit is not None for limit in period_loss_limits.values())
+    if has_period_loss_limits and not isinstance(df.index, pd.DatetimeIndex):
+        raise TypeError(
+            "risk_management.max_daily_loss_pct / max_weekly_loss_pct / max_monthly_loss_pct "
+            "require a DatetimeIndex."
+        )
+
     price = df[PRICE_COL].to_numpy(dtype=float)
     entry_allowed = df["entry_allowed"].to_numpy(dtype=bool)
     pause_allowed = df["pause_allowed"].to_numpy(dtype=bool)
@@ -2373,8 +2502,14 @@ def run_backtest(all_data_df: pd.DataFrame, strategy_payload=None):
     margin_level_curve = np.full(N, np.nan, dtype=float)
     open_trades_curve = np.full(N, np.nan, dtype=float)
     realized_pnl_curve = np.full(N, np.nan, dtype=float)
+    period_halt_curve = np.full(N, np.nan, dtype=float)
 
     trade_id_seq = 1
+    period_loss_state = {
+        "daily": {"key": None, "start_equity": None, "halted": False},
+        "weekly": {"key": None, "start_equity": None, "halted": False},
+        "monthly": {"key": None, "start_equity": None, "halted": False},
+    }
 
     def calc_open_pnl(mark_price: float) -> float:
         pnl = 0.0
@@ -2571,6 +2706,43 @@ def run_backtest(all_data_df: pd.DataFrame, strategy_payload=None):
         open_trades_curve[i] = len(open_trades)
         realized_pnl_curve[i] = realized_pnl
 
+        period_loss_trigger_reason = None
+        period_halt_active = False
+        if has_period_loss_limits:
+            timestamp = df.index[i]
+            for horizon, limit_pct in period_loss_limits.items():
+                if limit_pct is None:
+                    continue
+
+                horizon_state = period_loss_state[horizon]
+                period_key = _period_key_from_timestamp(timestamp, horizon)
+                if horizon_state["key"] != period_key:
+                    horizon_state["key"] = period_key
+                    horizon_state["start_equity"] = float(equity)
+                    horizon_state["halted"] = False
+
+                period_start_equity = float(horizon_state["start_equity"])
+                loss_pct = 0.0 if period_start_equity <= 0 else max(
+                    0.0,
+                    ((period_start_equity - equity) / period_start_equity) * 100.0,
+                )
+
+                if (not horizon_state["halted"]) and (loss_pct > float(limit_pct)):
+                    horizon_state["halted"] = True
+                    reason_map = {
+                        "daily": "FORCED_MAX_DAILY_LOSS",
+                        "weekly": "FORCED_MAX_WEEKLY_LOSS",
+                        "monthly": "FORCED_MAX_MONTHLY_LOSS",
+                    }
+                    period_loss_trigger_reason = reason_map[horizon]
+                    break
+
+                period_halt_active = period_halt_active or bool(horizon_state["halted"])
+
+            period_halt_active = period_halt_active or bool(period_loss_trigger_reason)
+
+        period_halt_curve[i] = 1.0 if period_halt_active else 0.0
+
         row = df.iloc[i]
         runtime_state = {
             "rt_equity": float(equity),
@@ -2592,6 +2764,11 @@ def run_backtest(all_data_df: pd.DataFrame, strategy_payload=None):
             halted = True
             continue
 
+        if period_loss_trigger_reason is not None:
+            if open_trades:
+                close_all(i, reason=period_loss_trigger_reason)
+            continue
+
         active_exit_signal = False
         if open_trades and has_runtime_exit:
             active_exit_signal = eval_active_condition_action(active_conditions, "exit", row, runtime_state)
@@ -2607,6 +2784,8 @@ def run_backtest(all_data_df: pd.DataFrame, strategy_payload=None):
             continue
 
         if pause_allowed[i]:
+            continue
+        if period_halt_active:
             continue
 
         if has_runtime_buy and open_trades and setup_trade_count < int(MAX_TRADES_PER_SETUP):
@@ -2657,6 +2836,7 @@ def run_backtest(all_data_df: pd.DataFrame, strategy_payload=None):
             "margin_level": margin_level_curve,
             "open_trades": open_trades_curve,
             "realized_pnl": realized_pnl_curve,
+            "period_halt_active": period_halt_curve,
         },
         index=df.index,
     )
