@@ -1062,6 +1062,8 @@ elif retry_button:
 if action is not None:
     logs_buffer = io.StringIO()
     status = st.status("Preparing backtest...", expanded=True)
+    strategy_payload = None
+    generated_strategy_json = None
 
     try:
         status.write("Loading backtester module.")
@@ -1094,6 +1096,7 @@ if action is not None:
                 model_name=selected_model,
                 reasoning_effort=selected_reasoning_effort,
             )
+            generated_strategy_json = backtester.parse_strategy_payload(strategy_payload)
             if action == "retry":
                 status.write("Strategy regeneration completed.")
             else:
@@ -1170,6 +1173,9 @@ if action is not None:
     except Exception as exc:
         status.update(label="Backtest failed.", state="error")
         st.error(str(exc))
+        if input_mode == "Natural Language" and generated_strategy_json is not None:
+            with st.expander("Generated Strategy JSON", expanded=True):
+                st.json(generated_strategy_json)
         logs_text = logs_buffer.getvalue().strip()
         if logs_text:
             with st.expander("Execution Logs", expanded=True):
