@@ -8,6 +8,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
+from plotly.subplots import make_subplots
 import streamlit as st
 
 import dsl_editor_assistant
@@ -204,6 +205,7 @@ DEFAULT_STRATEGY = STRATEGY_TEMPLATES[DEFAULT_TEMPLATE_NAME]
 DEFAULT_EDITOR_THEME = "Mint Light"
 DEFAULT_LLM_MODEL = "gpt-5"
 DEFAULT_REASONING_EFFORT = "minimal"
+DEFAULT_MARKET_VIEW_CANDLES = 250
 
 
 st.set_page_config(page_title="PocketQuant Backtester", layout="wide")
@@ -370,6 +372,366 @@ def build_drawdown_figure(curve_df: pd.DataFrame) -> go.Figure:
         yaxis_title="Drawdown (%)",
         margin={"l": 20, "r": 20, "t": 50, "b": 20},
     )
+    return fig
+
+
+def _ordered_unique(values: list[str]) -> list[str]:
+    return list(dict.fromkeys(value for value in values if value))
+
+
+def _split_market_column_name(column_name: str) -> tuple[str, str]:
+    parts = str(column_name).split("_")
+    if len(parts) < 3:
+        return "", str(column_name)
+    return "_".join(parts[:2]), "_".join(parts[2:])
+
+
+def _derive_market_field_column(base_close_col: str, field_name: str) -> str | None:
+    if base_close_col.endswith("_close"):
+        return f"{base_close_col[:-len('_close')]}_{field_name}"
+    if base_close_col.endswith("_close_kalman"):
+        return f"{base_close_col[:-len('_close_kalman')]}_{field_name}"
+    return None
+
+
+def _resolve_primary_price_column(all_data_df: pd.DataFrame, backtester) -> str | None:
+    configured_price_col = getattr(backtester, "PRICE_COL", None)
+    if configured_price_col in all_data_df.columns:
+        return configured_price_col
+
+    close_candidates = [col for col in all_data_df.columns if col.endswith("_close")]
+    if close_candidates:
+        return close_candidates[0]
+
+    kalman_close_candidates = [col for col in all_data_df.columns if col.endswith("_close_kalman")]
+    if kalman_close_candidates:
+        return kalman_close_candidates[0]
+
+    return None
+
+
+def _collect_used_market_columns(
+    backtester,
+    strategy: dict,
+    results_df: pd.DataFrame,
+    all_data_df: pd.DataFrame,
+) -> list[str]:
+    expressions = backtester.collect_strategy_expression_strings(results_df, strategy)
+    extracted_tokens = backtester.extract_innermost_parentheses_from_strings(expressions)
+    return _ordered_unique(
+        token.strip()
+        for token in extracted_tokens
+        if isinstance(token, str) and token.strip() in all_data_df.columns
+    )
+
+
+def _panel_key_for_indicator(prefix: str, field_name: str, primary_prefix: str) -> str | None:
+    lowered = field_name.lower()
+
+    if lowered in {"open", "high", "low", "close", "volume"}:
+        return None
+
+    if lowered == "close_kalman" or lowered.startswith(
+        ("sma-", "ema-", "bollingerupper-", "bollingermid-", "bollingerlower-")
+    ):
+        return "price" if prefix == primary_prefix else f"Price Overlay [{prefix}]"
+
+    if lowered.startswith("rsi-"):
+        return "RSI"
+
+    if lowered.startswith(("macdline", "macdsignal", "macdhist")):
+        return f"MACD [{prefix}]"
+
+    if lowered.startswith("bollingerwidth-"):
+        return f"Bollinger Width [{prefix}]"
+
+    return f"{field_name} [{prefix}]"
+
+
+def _indicator_panel_sort_key(panel_key: str) -> tuple[int, str]:
+    if panel_key.startswith("Price Overlay"):
+        return (0, panel_key)
+    if panel_key == "RSI":
+        return (1, panel_key)
+    if panel_key.startswith("MACD"):
+        return (2, panel_key)
+    if panel_key.startswith("Bollinger Width"):
+        return (3, panel_key)
+    return (4, panel_key)
+
+
+def _series_label(column_name: str, primary_prefix: str) -> str:
+    prefix, field_name = _split_market_column_name(column_name)
+    if prefix and prefix != primary_prefix:
+        return f"{field_name} [{prefix}]"
+    return field_name
+
+
+def build_backtest_market_figure(
+    all_data_df: pd.DataFrame,
+    trades_df: pd.DataFrame,
+    strategy: dict,
+    results_df: pd.DataFrame,
+    backtester,
+) -> go.Figure:
+    price_col = _resolve_primary_price_column(all_data_df, backtester)
+    if price_col is None:
+        raise ValueError("Could not find a primary close column to render the backtest market chart.")
+
+    open_col = _derive_market_field_column(price_col, "open")
+    high_col = _derive_market_field_column(price_col, "high")
+    low_col = _derive_market_field_column(price_col, "low")
+    volume_col = _derive_market_field_column(price_col, "volume")
+
+    required_price_cols = [open_col, high_col, low_col, price_col]
+    missing_price_cols = [col for col in required_price_cols if col not in all_data_df.columns]
+    if missing_price_cols:
+        raise KeyError(f"Missing OHLC columns for chart rendering: {', '.join(missing_price_cols)}")
+
+    primary_prefix, _ = _split_market_column_name(price_col)
+    used_market_cols = _collect_used_market_columns(backtester, strategy, results_df, all_data_df)
+
+    price_overlay_cols: list[str] = []
+    indicator_panels: dict[str, list[str]] = {}
+
+    for column_name in used_market_cols:
+        if column_name not in all_data_df.columns:
+            continue
+        if not pd.to_numeric(all_data_df[column_name], errors="coerce").notna().any():
+            continue
+
+        prefix, field_name = _split_market_column_name(column_name)
+        panel_key = _panel_key_for_indicator(prefix, field_name, primary_prefix)
+        if panel_key is None:
+            continue
+        if panel_key == "price":
+            if column_name != price_col:
+                price_overlay_cols.append(column_name)
+            continue
+        indicator_panels.setdefault(panel_key, []).append(column_name)
+
+    price_overlay_cols = _ordered_unique(price_overlay_cols)
+    indicator_panels = {
+        panel_key: _ordered_unique(columns)
+        for panel_key, columns in indicator_panels.items()
+        if columns
+    }
+    ordered_panel_keys = sorted(indicator_panels.keys(), key=_indicator_panel_sort_key)
+
+    has_volume = bool(volume_col and volume_col in all_data_df.columns)
+    subplot_titles = ["Price + Trades"]
+    if has_volume:
+        subplot_titles.append("Volume")
+    subplot_titles.extend(ordered_panel_keys)
+
+    row_weights = [0.58]
+    if has_volume:
+        row_weights.append(0.18)
+    row_weights.extend([0.22] * len(ordered_panel_keys))
+    total_weight = float(sum(row_weights))
+    row_heights = [weight / total_weight for weight in row_weights]
+
+    fig = make_subplots(
+        rows=len(subplot_titles),
+        cols=1,
+        shared_xaxes=True,
+        vertical_spacing=0.03,
+        row_heights=row_heights,
+        subplot_titles=subplot_titles,
+    )
+
+    fig.add_trace(
+        go.Candlestick(
+            x=all_data_df.index,
+            open=all_data_df[open_col],
+            high=all_data_df[high_col],
+            low=all_data_df[low_col],
+            close=all_data_df[price_col],
+            name=_series_label(price_col, primary_prefix),
+        ),
+        row=1,
+        col=1,
+    )
+
+    for column_name in price_overlay_cols:
+        fig.add_trace(
+            go.Scatter(
+                x=all_data_df.index,
+                y=all_data_df[column_name],
+                mode="lines",
+                name=_series_label(column_name, primary_prefix),
+                line={"width": 1.6},
+            ),
+            row=1,
+            col=1,
+        )
+
+    if not trades_df.empty:
+        entry_x = []
+        entry_y = []
+        entry_text = []
+        exit_x = []
+        exit_y = []
+        exit_text = []
+        exit_colors = []
+
+        for trade in trades_df.itertuples(index=False):
+            entry_i = int(trade.entry_i)
+            exit_i = int(trade.exit_i)
+            pnl_net = float(getattr(trade, "pnl_net_approx", trade.pnl_raw))
+
+            if 0 <= entry_i < len(all_data_df.index):
+                entry_x.append(all_data_df.index[entry_i])
+                entry_y.append(float(trade.entry_price))
+                entry_text.append(
+                    "<br>".join(
+                        [
+                            f"Trade {trade.trade_id}",
+                            f"Entry price: {float(trade.entry_price):.2f}",
+                            f"Qty: {float(trade.qty):.4f}",
+                        ]
+                    )
+                )
+
+            if 0 <= exit_i < len(all_data_df.index):
+                exit_x.append(all_data_df.index[exit_i])
+                exit_y.append(float(trade.exit_price))
+                exit_text.append(
+                    "<br>".join(
+                        [
+                            f"Trade {trade.trade_id}",
+                            f"Exit price: {float(trade.exit_price):.2f}",
+                            f"Reason: {trade.exit_reason}",
+                            f"Net PnL: {pnl_net:.2f}",
+                        ]
+                    )
+                )
+                exit_colors.append("#16a34a" if pnl_net >= 0 else "#dc2626")
+
+        if entry_x:
+            fig.add_trace(
+                go.Scatter(
+                    x=entry_x,
+                    y=entry_y,
+                    mode="markers",
+                    name="Entries",
+                    marker={
+                        "symbol": "triangle-up",
+                        "size": 11,
+                        "color": "#16a34a",
+                        "line": {"width": 1, "color": "#14532d"},
+                    },
+                    text=entry_text,
+                    hovertemplate="%{text}<extra></extra>",
+                ),
+                row=1,
+                col=1,
+            )
+
+        if exit_x:
+            fig.add_trace(
+                go.Scatter(
+                    x=exit_x,
+                    y=exit_y,
+                    mode="markers",
+                    name="Exits",
+                    marker={
+                        "symbol": "triangle-down",
+                        "size": 11,
+                        "color": exit_colors,
+                        "line": {"width": 1, "color": "#111827"},
+                    },
+                    text=exit_text,
+                    hovertemplate="%{text}<extra></extra>",
+                ),
+                row=1,
+                col=1,
+            )
+
+    next_row = 2
+    if has_volume:
+        volume_values = pd.to_numeric(all_data_df[volume_col], errors="coerce").fillna(0.0)
+        volume_colors = np.where(
+            pd.to_numeric(all_data_df[price_col], errors="coerce")
+            >= pd.to_numeric(all_data_df[open_col], errors="coerce"),
+            "#16a34a",
+            "#dc2626",
+        )
+        fig.add_trace(
+            go.Bar(
+                x=all_data_df.index,
+                y=volume_values,
+                name="Volume",
+                marker_color=volume_colors,
+                opacity=0.55,
+            ),
+            row=next_row,
+            col=1,
+        )
+        next_row += 1
+
+    for panel_key in ordered_panel_keys:
+        for column_name in indicator_panels[panel_key]:
+            _, field_name = _split_market_column_name(column_name)
+            series = pd.to_numeric(all_data_df[column_name], errors="coerce")
+            is_macd_hist = field_name.lower().startswith("macdhist")
+
+            if is_macd_hist:
+                hist_colors = np.where(series.fillna(0.0) >= 0, "#16a34a", "#dc2626")
+                fig.add_trace(
+                    go.Bar(
+                        x=all_data_df.index,
+                        y=series,
+                        name=_series_label(column_name, primary_prefix),
+                        marker_color=hist_colors,
+                        opacity=0.45,
+                    ),
+                    row=next_row,
+                    col=1,
+                )
+            else:
+                fig.add_trace(
+                    go.Scatter(
+                        x=all_data_df.index,
+                        y=series,
+                        mode="lines",
+                        name=_series_label(column_name, primary_prefix),
+                        line={"width": 1.6},
+                    ),
+                    row=next_row,
+                    col=1,
+                )
+
+        if panel_key == "RSI":
+            fig.add_hline(y=70, line_dash="dot", line_color="#9ca3af", row=next_row, col=1)
+            fig.add_hline(y=30, line_dash="dot", line_color="#9ca3af", row=next_row, col=1)
+            fig.update_yaxes(range=[0, 100], row=next_row, col=1)
+        elif panel_key.startswith("MACD"):
+            fig.add_hline(y=0, line_dash="dot", line_color="#9ca3af", row=next_row, col=1)
+
+        next_row += 1
+
+    fig.update_layout(
+        title="Backtest Market View",
+        template="plotly_white",
+        hovermode="x unified",
+        height=760 + (220 * len(ordered_panel_keys)),
+        margin={"l": 20, "r": 20, "t": 60, "b": 20},
+        legend={"orientation": "h", "yanchor": "bottom", "y": 1.01, "xanchor": "left", "x": 0},
+    )
+    fig.update_xaxes(rangeslider_visible=False, showgrid=True, gridcolor="#e5e7eb")
+    fig.update_yaxes(showgrid=True, gridcolor="#e5e7eb")
+    fig.update_yaxes(title_text="Price", row=1, col=1)
+    if has_volume:
+        fig.update_yaxes(title_text="Volume", row=2, col=1)
+
+    if len(all_data_df.index) > DEFAULT_MARKET_VIEW_CANDLES:
+        initial_start = all_data_df.index[-DEFAULT_MARKET_VIEW_CANDLES]
+        initial_end = all_data_df.index[-1]
+        fig.update_xaxes(range=[initial_start, initial_end])
+
+    fig.update_layout(dragmode="pan")
+
     return fig
 
 
@@ -1140,6 +1502,17 @@ if action is not None:
 
         with chart_right:
             st.plotly_chart(build_drawdown_figure(curve_df), use_container_width=True)
+
+        st.subheader("Market View")
+        st.caption(
+            "Opens on the latest candles by default. Drag to pan left, or zoom out to see the full backtest period "
+            "with OHLCV candles, entry and exit markers, and every indicator referenced by the strategy."
+        )
+        st.plotly_chart(
+            build_backtest_market_figure(all_data_df, trades_df, strategy, results_df, backtester),
+            use_container_width=True,
+            config={"scrollZoom": True, "displaylogo": False},
+        )
 
         with st.expander("Trades", expanded=True):
             if trades_df.empty:
