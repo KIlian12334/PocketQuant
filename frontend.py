@@ -1,16 +1,23 @@
 import contextlib
+import copy
 import importlib
 import io
 import json
 import sys
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from datetime import datetime, timezone
 from pathlib import Path
+import time
 
 import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 import streamlit as st
+from streamlit_sortables import sort_items
 
+import coinbase_live
+import coinbase_ws_engine
 import dsl_editor_assistant
 
 
@@ -206,6 +213,15 @@ DEFAULT_EDITOR_THEME = "Mint Light"
 DEFAULT_LLM_MODEL = "gpt-5"
 DEFAULT_REASONING_EFFORT = "minimal"
 DEFAULT_MARKET_VIEW_CANDLES = 250
+STRATEGY_VARIANT_OPTIONS = (1, 3, 7)
+DEFAULT_STRATEGY_VARIANT_COUNT = 1
+DEFAULT_LIVE_PRODUCT_ID = "BTC-USD"
+DEFAULT_LIVE_INTERVAL = "15m"
+DEFAULT_LIVE_REFRESH_SECONDS = 2
+DEFAULT_LIVE_CANDLE_LIMIT = 300
+DEFAULT_LIVE_ORDER_BOOK_DEPTH = 10
+SUPPORTED_LIVE_INTERVALS = tuple(coinbase_live.COINBASE_INTERVAL_TO_PANDAS_FREQ.keys())
+DEFAULT_PORTFOLIO_NAMES = ("Core", "Momentum", "Mean Reversion")
 
 
 st.set_page_config(page_title="PocketQuant Backtester", layout="wide")
@@ -213,6 +229,81 @@ st.title("PocketQuant Backtesting Terminal")
 st.markdown(
     "Run the real backtester directly from Streamlit. "
     "Use `Strategy JSON` if you want to skip the API key entirely."
+)
+st.info(
+    "Research and low-latency Coinbase live deployment now run in this same workspace."
+)
+st.markdown(
+    """
+    <style>
+    .stApp {
+        background:
+            radial-gradient(circle at top left, rgba(217, 230, 255, 0.55), transparent 32%),
+            radial-gradient(circle at top right, rgba(255, 232, 214, 0.45), transparent 28%),
+            linear-gradient(180deg, #f4f0e8 0%, #eef3f7 48%, #f8fbfd 100%);
+    }
+    .pq-shell {
+        border: 1px solid rgba(36, 61, 85, 0.12);
+        border-radius: 22px;
+        padding: 1rem 1.1rem;
+        background: rgba(255, 255, 255, 0.78);
+        backdrop-filter: blur(6px);
+        box-shadow: 0 14px 35px rgba(34, 48, 64, 0.08);
+        margin-bottom: 1rem;
+    }
+    .pq-section-title {
+        font-size: 1.25rem;
+        font-weight: 700;
+        letter-spacing: 0.02em;
+        color: #243d55;
+        margin-bottom: 0.2rem;
+    }
+    .pq-section-subtitle {
+        color: #5d6e7f;
+        margin-bottom: 0.5rem;
+    }
+    .pq-card {
+        border: 1px solid rgba(36, 61, 85, 0.12);
+        border-radius: 18px;
+        background: rgba(255, 255, 255, 0.92);
+        padding: 0.85rem 0.95rem;
+        box-shadow: 0 8px 22px rgba(34, 48, 64, 0.05);
+        margin-bottom: 0.65rem;
+    }
+    .pq-card-title {
+        font-size: 1rem;
+        font-weight: 700;
+        color: #223040;
+        margin-bottom: 0.15rem;
+    }
+    .pq-card-copy {
+        color: #526170;
+        font-size: 0.92rem;
+        margin-bottom: 0.25rem;
+    }
+    .pq-chip-row {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.35rem;
+        margin-top: 0.45rem;
+    }
+    .pq-chip {
+        display: inline-flex;
+        align-items: center;
+        padding: 0.18rem 0.55rem;
+        border-radius: 999px;
+        background: #edf3f8;
+        color: #29445b;
+        font-size: 0.78rem;
+        font-weight: 600;
+    }
+    .pq-lab-grid {
+        display: grid;
+        gap: 0.8rem;
+    }
+    </style>
+    """,
+    unsafe_allow_html=True,
 )
 
 
@@ -224,6 +315,11 @@ def load_backtester_module():
     import backtester_v5
 
     return importlib.reload(backtester_v5)
+
+
+@st.cache_resource
+def get_live_manager():
+    return coinbase_ws_engine.CoinbaseMultiStrategyManager()
 
 
 def get_ace_editor():
@@ -258,6 +354,35 @@ def ensure_editor_state():
         st.session_state.selected_llm_model = DEFAULT_LLM_MODEL
     if "selected_reasoning_effort" not in st.session_state:
         st.session_state.selected_reasoning_effort = DEFAULT_REASONING_EFFORT
+    if "selected_strategy_variant_count" not in st.session_state:
+        st.session_state.selected_strategy_variant_count = DEFAULT_STRATEGY_VARIANT_COUNT
+    if "live_product_id" not in st.session_state:
+        st.session_state.live_product_id = DEFAULT_LIVE_PRODUCT_ID
+    if "live_interval" not in st.session_state:
+        st.session_state.live_interval = DEFAULT_LIVE_INTERVAL
+    if "live_refresh_seconds" not in st.session_state:
+        st.session_state.live_refresh_seconds = DEFAULT_LIVE_REFRESH_SECONDS
+    if "live_candle_limit" not in st.session_state:
+        st.session_state.live_candle_limit = DEFAULT_LIVE_CANDLE_LIMIT
+    if "live_order_book_depth" not in st.session_state:
+        st.session_state.live_order_book_depth = DEFAULT_LIVE_ORDER_BOOK_DEPTH
+    if "live_auto_refresh" not in st.session_state:
+        st.session_state.live_auto_refresh = True
+    if "pending_live_deployments" not in st.session_state:
+        st.session_state.pending_live_deployments = []
+    if "last_live_deployments" not in st.session_state:
+        st.session_state.last_live_deployments = []
+    if "last_backtest_state" not in st.session_state:
+        st.session_state.last_backtest_state = None
+    if "strategy_library" not in st.session_state:
+        st.session_state.strategy_library = {}
+    if "portfolio_state_version" not in st.session_state:
+        st.session_state.portfolio_state_version = 0
+    if "portfolios" not in st.session_state:
+        st.session_state.portfolios = [
+            {"id": f"portfolio_{idx + 1}", "name": name, "strategy_ids": []}
+            for idx, name in enumerate(DEFAULT_PORTFOLIO_NAMES)
+        ]
     if "dsl_copilot_messages" not in st.session_state:
         st.session_state.dsl_copilot_messages = []
     if "dsl_copilot_input_version" not in st.session_state:
@@ -298,6 +423,72 @@ def build_retry_prompt(base_prompt: str, feedback: str) -> str:
     )
 
 
+def serialize_payload_for_display(payload) -> str:
+    if payload is None:
+        return ""
+    if isinstance(payload, str):
+        return payload
+    try:
+        return pretty_json(payload)
+    except TypeError:
+        return str(payload)
+
+
+def request_strategy_variants(
+    backtester,
+    prompt_to_send: str,
+    variant_count: int,
+    model_name: str,
+    reasoning_effort: str,
+) -> list[dict]:
+    normalized_variant_count = int(variant_count)
+    if normalized_variant_count < 1:
+        raise ValueError("Strategy variant count must be at least 1.")
+
+    def request_one(index: int) -> dict:
+        strategy_payload = backtester.request_strategy_from_llm(
+            prompt_to_send,
+            backtester.system_prompt,
+            model_name=model_name,
+            reasoning_effort=reasoning_effort,
+        )
+        generated_strategy_json = backtester.parse_strategy_payload(strategy_payload)
+        return {
+            "variant_index": index,
+            "label": f"Strategy {index}",
+            "strategy_payload": strategy_payload,
+            "generated_strategy_json": generated_strategy_json,
+            "raw_response_text": serialize_payload_for_display(strategy_payload),
+            "error": None,
+        }
+
+    if normalized_variant_count == 1:
+        return [request_one(1)]
+
+    variant_results: list[dict] = [None] * normalized_variant_count
+    max_workers = min(normalized_variant_count, 4)
+    with ThreadPoolExecutor(max_workers=max_workers) as executor:
+        future_to_index = {
+            executor.submit(request_one, variant_index): variant_index
+            for variant_index in range(1, normalized_variant_count + 1)
+        }
+        for future in as_completed(future_to_index):
+            variant_index = future_to_index[future]
+            try:
+                variant_results[variant_index - 1] = future.result()
+            except Exception as exc:
+                variant_results[variant_index - 1] = {
+                    "variant_index": variant_index,
+                    "label": f"Strategy {variant_index}",
+                    "strategy_payload": None,
+                    "generated_strategy_json": None,
+                    "raw_response_text": "",
+                    "error": str(exc),
+                }
+
+    return variant_results
+
+
 def compute_metrics(trades_df: pd.DataFrame, curve_df: pd.DataFrame, start_equity: float) -> dict:
     equity = curve_df["equity"].dropna()
     final_equity = float(equity.iloc[-1]) if not equity.empty else float(start_equity)
@@ -309,14 +500,17 @@ def compute_metrics(trades_df: pd.DataFrame, curve_df: pd.DataFrame, start_equit
     if equity.empty:
         max_drawdown_pct = 0.0
         sharpe = np.nan
+        equity_volatility_pct = 0.0
     else:
         running_peak = equity.cummax()
         drawdown = ((equity / running_peak) - 1.0) * 100.0
         max_drawdown_pct = float(drawdown.min())
 
         returns = equity.pct_change().dropna()
-        if len(returns) > 1 and float(returns.std(ddof=0)) > 0:
-            sharpe = float(np.sqrt(252.0) * returns.mean() / returns.std(ddof=0))
+        returns_std = float(returns.std(ddof=0)) if len(returns) > 1 else 0.0
+        equity_volatility_pct = float(np.sqrt(252.0) * returns_std * 100.0) if returns_std > 0 else 0.0
+        if returns_std > 0:
+            sharpe = float(np.sqrt(252.0) * returns.mean() / returns_std)
         else:
             sharpe = np.nan
 
@@ -325,9 +519,701 @@ def compute_metrics(trades_df: pd.DataFrame, curve_df: pd.DataFrame, start_equit
         "total_return_pct": total_return_pct,
         "win_rate_pct": win_rate,
         "max_drawdown_pct": max_drawdown_pct,
+        "equity_volatility_pct": equity_volatility_pct,
         "sharpe": sharpe,
         "total_trades": int(len(trades_df)),
     }
+
+
+def resolve_live_signal_label(entry_signal: bool, pause_signal: bool, exit_signal: bool, open_trade_count: int) -> str:
+    if open_trade_count > 0:
+        if exit_signal:
+            return "IN POSITION / EXIT SIGNAL"
+        return "IN POSITION"
+    if pause_signal:
+        return "PAUSED"
+    if entry_signal:
+        return "ENTRY SIGNAL"
+    if exit_signal:
+        return "EXIT SIGNAL"
+    return "IDLE"
+
+
+def build_order_book_frame(levels: list[dict]) -> pd.DataFrame:
+    if not levels:
+        return pd.DataFrame(columns=["price", "size"])
+
+    frame = pd.DataFrame(levels)
+    for column in ["price", "size"]:
+        frame[column] = pd.to_numeric(frame[column], errors="coerce")
+    return frame
+
+
+def _resolve_live_price_prefix(product_id: str, interval: str) -> str:
+    return f"{interval}_{str(product_id).strip().upper()}"
+
+
+def _derive_live_market_column(price_prefix: str, field_name: str) -> str:
+    return f"{price_prefix}_{field_name}"
+
+
+def build_live_price_figure(
+    all_data_df: pd.DataFrame,
+    product_id: str,
+    interval: str,
+    trades_df: pd.DataFrame,
+    final_state: dict,
+) -> go.Figure:
+    price_prefix = _resolve_live_price_prefix(product_id, interval)
+    open_col = _derive_live_market_column(price_prefix, "open")
+    high_col = _derive_live_market_column(price_prefix, "high")
+    low_col = _derive_live_market_column(price_prefix, "low")
+    close_col = _derive_live_market_column(price_prefix, "close")
+
+    plot_df = all_data_df.tail(180).copy()
+    fig = go.Figure()
+    fig.add_trace(
+        go.Candlestick(
+            x=plot_df.index,
+            open=plot_df[open_col],
+            high=plot_df[high_col],
+            low=plot_df[low_col],
+            close=plot_df[close_col],
+            name="Price",
+        )
+    )
+
+    if not trades_df.empty:
+        entry_idx = trades_df["entry_i"].astype(int).clip(lower=0, upper=len(all_data_df) - 1)
+        exit_idx = trades_df["exit_i"].astype(int).clip(lower=0, upper=len(all_data_df) - 1)
+        entry_times = [all_data_df.index[idx] for idx in entry_idx]
+        exit_times = [all_data_df.index[idx] for idx in exit_idx]
+
+        fig.add_trace(
+            go.Scatter(
+                x=entry_times,
+                y=trades_df["entry_price"],
+                mode="markers",
+                marker={"symbol": "triangle-up", "size": 10, "color": "#16a34a"},
+                name="Entries",
+            )
+        )
+        fig.add_trace(
+            go.Scatter(
+                x=exit_times,
+                y=trades_df["exit_price"],
+                mode="markers",
+                marker={"symbol": "triangle-down", "size": 10, "color": "#dc2626"},
+                name="Exits",
+            )
+        )
+
+    open_trade_points = final_state.get("open_trades", [])
+    if open_trade_points:
+        open_entry_times = []
+        open_entry_prices = []
+        for trade in open_trade_points:
+            entry_i = int(trade.get("entry_i", -1))
+            if 0 <= entry_i < len(all_data_df):
+                open_entry_times.append(all_data_df.index[entry_i])
+                open_entry_prices.append(float(trade["entry_price"]))
+
+        if open_entry_times:
+            fig.add_trace(
+                go.Scatter(
+                    x=open_entry_times,
+                    y=open_entry_prices,
+                    mode="markers",
+                    marker={"symbol": "diamond", "size": 11, "color": "#2563eb"},
+                    name="Open Trades",
+                )
+            )
+
+    fig.update_layout(
+        title=f"{product_id} {interval} Live Market",
+        xaxis_title="Time",
+        yaxis_title="Price",
+        margin={"l": 20, "r": 20, "t": 50, "b": 20},
+        xaxis_rangeslider_visible=False,
+    )
+    return fig
+
+
+def schedule_live_deployment(
+    strategy_payload: dict,
+    source_label: str,
+    *,
+    library_id: str | None = None,
+    portfolio_name: str = "",
+):
+    deploy_at = time.time() + 5.0
+    st.session_state.pending_live_deployments.append(
+        {
+            "strategy_payload": copy.deepcopy(strategy_payload),
+            "source_label": str(source_label).strip() or "Strategy",
+            "library_id": str(library_id).strip() if library_id else "",
+            "portfolio_name": str(portfolio_name).strip(),
+            "product_id": str(st.session_state.live_product_id).strip().upper(),
+            "interval": str(st.session_state.live_interval).strip(),
+            "candle_limit": int(st.session_state.live_candle_limit),
+            "order_book_depth": int(st.session_state.live_order_book_depth),
+            "deploy_at_epoch": float(deploy_at),
+            "scheduled_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC"),
+        }
+    )
+
+
+def render_deploy_strategy_button(
+    strategy_payload: dict,
+    button_key: str,
+    source_label: str,
+    button_label: str,
+    *,
+    library_id: str | None = None,
+    portfolio_name: str = "",
+):
+    st.caption(
+        f"Live target: `{st.session_state.live_product_id}` / `{st.session_state.live_interval}`"
+    )
+    if st.button(button_label, key=button_key, use_container_width=True):
+        schedule_live_deployment(
+            strategy_payload,
+            source_label,
+            library_id=library_id,
+            portfolio_name=portfolio_name,
+        )
+        st.rerun()
+
+
+def persist_backtest_state(**state):
+    st.session_state.last_backtest_state = copy.deepcopy(state)
+
+
+def _extract_strategy_market(strategy_payload: dict) -> tuple[str, str]:
+    try:
+        backtester = load_backtester_module()
+        results_df = backtester.strategy_to_results_df(strategy_payload)
+        combinations = backtester.extract_interval_asset_combinations(results_df, strategy_payload)
+    except Exception:
+        return "n/a", "n/a"
+
+    if not combinations:
+        return "n/a", "n/a"
+    interval, asset = combinations[0].split("_", 1)
+    return interval, asset
+
+
+def build_strategy_brief(strategy_payload: dict) -> str:
+    direction = str(strategy_payload.get("direction", "n/a")).strip().lower()
+    comparisons = strategy_payload.get("comparisons", [])
+    risk_management = strategy_payload.get("risk_management", {})
+    comparison_count = len(comparisons) if isinstance(comparisons, list) else 0
+
+    snippets = [direction.upper(), f"{comparison_count} comparisons"]
+    if isinstance(risk_management, dict):
+        if risk_management.get("stop_loss_pct") is not None:
+            snippets.append(f"SL {risk_management['stop_loss_pct']}%")
+        if risk_management.get("take_profit_pct") is not None:
+            snippets.append(f"TP {risk_management['take_profit_pct']}%")
+        if risk_management.get("trailing_tp") is not None:
+            snippets.append("Trailing TP")
+
+    return " | ".join(snippets)
+
+
+def build_strategy_library_item(
+    *,
+    library_id: str,
+    source_label: str,
+    strategy_payload: dict,
+    metrics: dict,
+    curve_df: pd.DataFrame,
+    trades_df: pd.DataFrame,
+) -> dict:
+    interval, asset = _extract_strategy_market(strategy_payload)
+    strategy_id = str(strategy_payload.get("strategy_id", "strategy")).strip() or "strategy"
+    brief = build_strategy_brief(strategy_payload)
+    display_title = f"{strategy_id} | {asset} | {float(metrics['total_return_pct']):.1f}% | {library_id[-6:]}"
+    return {
+        "library_id": library_id,
+        "strategy_id": strategy_id,
+        "source_label": source_label,
+        "strategy": copy.deepcopy(strategy_payload),
+        "metrics": copy.deepcopy(metrics),
+        "curve_df": curve_df.copy(deep=True),
+        "trades_df": trades_df.copy(deep=True),
+        "interval": interval,
+        "asset": asset,
+        "brief": brief,
+        "display_title": display_title,
+        "deployed_count": 0,
+    }
+
+
+def sync_strategy_library_from_backtest_state(backtest_state: dict):
+    if not backtest_state:
+        return
+
+    strategy_library = st.session_state.strategy_library
+    run_id = str(backtest_state.get("run_id", "latest"))
+    variant_results = backtest_state.get("variant_results", [])
+
+    for variant in variant_results:
+        strategy_payload = variant.get("strategy") or variant.get("generated_strategy_json")
+        metrics = variant.get("metrics")
+        curve_df = variant.get("curve_df")
+        trades_df = variant.get("trades_df")
+        if variant.get("error") or strategy_payload is None or metrics is None or curve_df is None or trades_df is None:
+            continue
+
+        library_id = f"{run_id}_{int(variant['variant_index'])}"
+        existing = strategy_library.get(library_id)
+        deployed_count = int(existing.get("deployed_count", 0)) if isinstance(existing, dict) else 0
+        item = build_strategy_library_item(
+            library_id=library_id,
+            source_label=variant.get("label", "Strategy"),
+            strategy_payload=strategy_payload,
+            metrics=metrics,
+            curve_df=curve_df,
+            trades_df=trades_df,
+        )
+        item["deployed_count"] = deployed_count
+        strategy_library[library_id] = item
+
+
+def get_strategy_library_items() -> list[dict]:
+    strategy_library = st.session_state.strategy_library
+    items = list(strategy_library.values())
+    items.sort(key=lambda item: float(item["metrics"]["total_return_pct"]), reverse=True)
+    return items
+
+
+def compute_portfolio_metrics_from_items(strategy_items: list[dict]) -> tuple[dict, pd.DataFrame]:
+    if not strategy_items:
+        return {
+            "final_equity": 0.0,
+            "total_return_pct": 0.0,
+            "max_drawdown_pct": 0.0,
+            "equity_volatility_pct": 0.0,
+            "sharpe": np.nan,
+            "total_trades": 0,
+            "strategy_count": 0,
+        }, pd.DataFrame(columns=["equity"])
+
+    normalized_series = []
+    total_trades = 0
+    for item in strategy_items:
+        curve_df = item["curve_df"]
+        equity = curve_df["equity"].dropna().astype(float)
+        if equity.empty:
+            continue
+        base = float(equity.iloc[0]) if float(equity.iloc[0]) != 0 else 1.0
+        normalized = equity / base
+        normalized_series.append(normalized.rename(item["library_id"]))
+        total_trades += int(item["metrics"]["total_trades"])
+
+    if not normalized_series:
+        return {
+            "final_equity": 0.0,
+            "total_return_pct": 0.0,
+            "max_drawdown_pct": 0.0,
+            "equity_volatility_pct": 0.0,
+            "sharpe": np.nan,
+            "total_trades": total_trades,
+            "strategy_count": len(strategy_items),
+        }, pd.DataFrame(columns=["equity"])
+
+    merged = pd.concat(normalized_series, axis=1).sort_index().ffill().fillna(1.0)
+    portfolio_curve = merged.mean(axis=1).to_frame(name="equity")
+    portfolio_curve["equity"] = portfolio_curve["equity"] * 10000.0
+    metrics = compute_metrics(pd.DataFrame(), portfolio_curve, 10000.0)
+    metrics["total_trades"] = total_trades
+    metrics["strategy_count"] = len(strategy_items)
+    return metrics, portfolio_curve
+
+
+def get_portfolio_items(portfolio: dict) -> list[dict]:
+    strategy_library = st.session_state.strategy_library
+    return [
+        strategy_library[strategy_id]
+        for strategy_id in portfolio.get("strategy_ids", [])
+        if strategy_id in strategy_library
+    ]
+
+
+def render_strategy_card(item: dict, *, prefix: str, show_deploy: bool = False, portfolio_name: str = ""):
+    metrics = item["metrics"]
+    chip_html = (
+        f"<div class='pq-chip-row'>"
+        f"<span class='pq-chip'>{item['asset']}</span>"
+        f"<span class='pq-chip'>{item['interval']}</span>"
+        f"<span class='pq-chip'>Return {float(metrics['total_return_pct']):.1f}%</span>"
+        f"<span class='pq-chip'>DD {float(metrics['max_drawdown_pct']):.1f}%</span>"
+        f"<span class='pq-chip'>Trades {int(metrics['total_trades'])}</span>"
+        f"</div>"
+    )
+    st.markdown(
+        (
+            "<div class='pq-card'>"
+            f"<div class='pq-card-title'>{item['strategy_id']}</div>"
+            f"<div class='pq-card-copy'>{item['brief']}</div>"
+            f"{chip_html}"
+            "</div>"
+        ),
+        unsafe_allow_html=True,
+    )
+    action_col, meta_col = st.columns([0.34, 0.66])
+    with action_col:
+        if show_deploy:
+            render_deploy_strategy_button(
+                item["strategy"],
+                button_key=f"deploy_{prefix}_{item['library_id']}",
+                source_label=item["source_label"],
+                button_label="Deploy To Live",
+                library_id=item["library_id"],
+                portfolio_name=portfolio_name,
+            )
+    with meta_col:
+        deployed_count = int(item.get("deployed_count", 0))
+        if deployed_count > 0:
+            st.caption(f"Deployed `{deployed_count}` time(s)")
+
+    with st.expander("Show More"):
+        st.json(item["strategy"])
+        st.dataframe(item["trades_df"].tail(20), use_container_width=True)
+
+
+def render_strategy_card_grid(
+    items: list[dict],
+    *,
+    prefix: str,
+    show_deploy: bool = False,
+    portfolio_name: str = "",
+    empty_message: str = "No strategies available.",
+):
+    if not items:
+        st.info(empty_message)
+        return
+
+    columns = st.columns(2, gap="large")
+    for index, item in enumerate(items):
+        with columns[index % 2]:
+            render_strategy_card(
+                item,
+                prefix=f"{prefix}_{index}",
+                show_deploy=show_deploy,
+                portfolio_name=portfolio_name,
+            )
+
+
+def build_portfolio_sortable_containers() -> tuple[list[dict], dict[str, str]]:
+    strategy_items = get_strategy_library_items()
+    assigned_ids = {
+        strategy_id
+        for portfolio in st.session_state.portfolios
+        for strategy_id in portfolio.get("strategy_ids", [])
+    }
+    available_items = [item for item in strategy_items if item["library_id"] not in assigned_ids]
+
+    token_to_strategy_id = {}
+    containers = [{"header": "Research Pool", "items": []}]
+    for item in available_items:
+        token_to_strategy_id[item["display_title"]] = item["library_id"]
+        containers[0]["items"].append(item["display_title"])
+
+    for portfolio in st.session_state.portfolios:
+        items = []
+        for strategy_id in portfolio.get("strategy_ids", []):
+            item = st.session_state.strategy_library.get(strategy_id)
+            if item is None:
+                continue
+            token_to_strategy_id[item["display_title"]] = item["library_id"]
+            items.append(item["display_title"])
+        containers.append({"header": portfolio["name"], "items": items})
+
+    return containers, token_to_strategy_id
+
+
+def apply_portfolio_sortable_result(sorted_containers: list[dict], token_to_strategy_id: dict[str, str]):
+    if not sorted_containers:
+        return
+
+    updated_portfolios = []
+    for index, portfolio in enumerate(st.session_state.portfolios, start=1):
+        container = sorted_containers[index] if index < len(sorted_containers) else {"items": []}
+        strategy_ids = [
+            token_to_strategy_id[token]
+            for token in container.get("items", [])
+            if token in token_to_strategy_id
+        ]
+        updated_portfolios.append({**portfolio, "strategy_ids": strategy_ids})
+
+    if updated_portfolios != st.session_state.portfolios:
+        st.session_state.portfolios = updated_portfolios
+        st.session_state.portfolio_state_version += 1
+
+
+def render_portfolio_workbench():
+    st.markdown("<div class='pq-section-title'>Portfolio Workbench</div>", unsafe_allow_html=True)
+    st.markdown(
+        "<div class='pq-section-subtitle'>Drag backtested strategies from the research pool into portfolios. "
+        "Each portfolio updates its combined backtest view immediately.</div>",
+        unsafe_allow_html=True,
+    )
+
+    if not st.session_state.strategy_library:
+        st.info("Backtest at least one strategy to populate the research pool.")
+        return
+
+    containers, token_to_strategy_id = build_portfolio_sortable_containers()
+    sorted_containers = sort_items(
+        containers,
+        multi_containers=True,
+        direction="horizontal",
+        key=f"portfolio_sortables_{st.session_state.portfolio_state_version}",
+        custom_style="""
+            .sortable-component { gap: 0.8rem; }
+            .sortable-container { min-width: 260px; background: rgba(255,255,255,0.88); border-radius: 18px; border: 1px solid rgba(36,61,85,0.12); padding: 0.6rem; }
+            .sortable-container-header { font-weight: 700; color: #243d55; margin-bottom: 0.45rem; }
+            .sortable-item { background: #edf3f8; color: #29445b; border-radius: 12px; padding: 0.45rem 0.55rem; margin-bottom: 0.35rem; font-size: 0.85rem; }
+        """,
+    )
+    apply_portfolio_sortable_result(sorted_containers, token_to_strategy_id)
+
+    strategy_items = get_strategy_library_items()
+    assigned_ids = {
+        strategy_id
+        for portfolio in st.session_state.portfolios
+        for strategy_id in portfolio.get("strategy_ids", [])
+    }
+    research_pool_items = [item for item in strategy_items if item["library_id"] not in assigned_ids]
+
+    st.markdown("<div class='pq-section-subtitle'>Research Pool Snapshot</div>", unsafe_allow_html=True)
+    st.caption("These are the unassigned backtested strategies ready to be dragged into a portfolio.")
+    render_strategy_card_grid(
+        research_pool_items,
+        prefix="research_pool",
+        show_deploy=True,
+        empty_message="All strategies are currently assigned to portfolios.",
+    )
+
+    for portfolio in st.session_state.portfolios:
+        items = get_portfolio_items(portfolio)
+        metrics, portfolio_curve = compute_portfolio_metrics_from_items(items)
+        portfolio_col, deploy_col = st.columns([0.72, 0.28])
+        with portfolio_col:
+            st.markdown(
+                (
+                    "<div class='pq-card'>"
+                    f"<div class='pq-card-title'>{portfolio['name']}</div>"
+                    f"<div class='pq-card-copy'>{len(items)} strategies | Equal-weight blended backtest view</div>"
+                    f"<div class='pq-chip-row'>"
+                    f"<span class='pq-chip'>Return {float(metrics['total_return_pct']):.1f}%</span>"
+                    f"<span class='pq-chip'>DD {float(metrics['max_drawdown_pct']):.1f}%</span>"
+                    f"<span class='pq-chip'>Sharpe {'n/a' if np.isnan(float(metrics['sharpe'])) else f'{float(metrics['sharpe']):.2f}'}</span>"
+                    f"<span class='pq-chip'>Trades {int(metrics['total_trades'])}</span>"
+                    "</div></div>"
+                ),
+                unsafe_allow_html=True,
+            )
+        with deploy_col:
+            deploy_disabled = not items
+            if st.button(
+                "Deploy Portfolio",
+                key=f"deploy_portfolio_{portfolio['id']}",
+                use_container_width=True,
+                disabled=deploy_disabled,
+            ):
+                for item in items:
+                    schedule_live_deployment(
+                        item["strategy"],
+                        f"{portfolio['name']} / {item['source_label']}",
+                        library_id=item["library_id"],
+                        portfolio_name=portfolio["name"],
+                    )
+                st.rerun()
+
+        if items:
+            render_strategy_card_grid(
+                items,
+                prefix=f"portfolio_{portfolio['id']}",
+                show_deploy=True,
+                portfolio_name=portfolio["name"],
+            )
+        else:
+            st.caption(f"`{portfolio['name']}` is empty. Drag a strategy into it to create a live-ready portfolio.")
+
+        if not portfolio_curve.empty:
+            with st.expander(f"Show {portfolio['name']} Backtest"):
+                st.plotly_chart(build_equity_figure(portfolio_curve), use_container_width=True)
+                member_frame = pd.DataFrame(
+                    [
+                        {
+                            "Strategy": item["strategy_id"],
+                            "Asset": item["asset"],
+                            "Interval": item["interval"],
+                            "Return %": float(item["metrics"]["total_return_pct"]),
+                            "Drawdown %": float(item["metrics"]["max_drawdown_pct"]),
+                        }
+                        for item in items
+                    ]
+                )
+                if not member_frame.empty:
+                    st.dataframe(member_frame, use_container_width=True, hide_index=True)
+
+
+def run_strategy_variant_backtest(backtester, strategy_payload) -> dict:
+    logs_buffer = io.StringIO()
+    with contextlib.redirect_stdout(logs_buffer):
+        strategy, results_df, all_data_df = backtester.build_backtest_inputs(strategy_payload)
+
+    with contextlib.redirect_stdout(logs_buffer):
+        trades_df, curve_df = backtester.run_backtest(all_data_df, strategy_payload=strategy)
+
+    return {
+        "strategy": strategy,
+        "results_df": results_df,
+        "all_data_df": all_data_df,
+        "trades_df": trades_df,
+        "curve_df": curve_df,
+        "metrics": compute_metrics(trades_df, curve_df, backtester.START_EQUITY),
+        "logs_text": logs_buffer.getvalue().strip(),
+    }
+
+
+def rank_strategy_variants(variant_results: list[dict]) -> list[dict]:
+    def sort_key(variant: dict) -> tuple[float, float, float, float]:
+        metrics = variant["metrics"]
+        return (
+            float(metrics["total_return_pct"]),
+            float(metrics["max_drawdown_pct"]),
+            -float(metrics.get("equity_volatility_pct", 0.0)),
+            float(metrics["final_equity"]),
+        )
+
+    return sorted(variant_results, key=sort_key, reverse=True)
+
+
+def compute_prompt_robustness_score(variant_results: list[dict], winner_variant_index: int) -> dict:
+    if len(variant_results) <= 1:
+        return {
+            "score": 0.0,
+            "return_consistency_pct": 0.0,
+            "drawdown_consistency_pct": 0.0,
+            "volatility_consistency_pct": 0.0,
+            "per_variant_scores": {winner_variant_index: 100.0},
+            "summary": "Single-variant runs do not provide a robustness sample, so the confidence stays at 0.",
+        }
+
+    winner_variant = next(
+        (
+            variant
+            for variant in variant_results
+            if variant.get("variant_index") == winner_variant_index and variant.get("metrics") is not None
+        ),
+        None,
+    )
+    if winner_variant is None:
+        raise ValueError("Winner variant metrics are missing.")
+
+    winner_metrics = winner_variant["metrics"]
+    winner_return = float(winner_metrics["total_return_pct"])
+    winner_drawdown_abs = abs(float(winner_metrics["max_drawdown_pct"]))
+    winner_volatility = max(float(winner_metrics.get("equity_volatility_pct", 0.0)), 0.0)
+
+    return_components: list[float] = []
+    drawdown_components: list[float] = []
+    volatility_components: list[float] = []
+    variant_scores: list[float] = []
+    per_variant_scores = {winner_variant_index: 100.0}
+
+    for variant in variant_results:
+        variant_index = int(variant["variant_index"])
+        if variant_index == winner_variant_index:
+            continue
+
+        metrics = variant.get("metrics")
+        if variant.get("error") or metrics is None:
+            return_component = 0.0
+            drawdown_component = 0.0
+            volatility_component = 0.0
+        else:
+            return_gap = max(0.0, winner_return - float(metrics["total_return_pct"])) / max(abs(winner_return), 5.0)
+            drawdown_gap = max(
+                0.0,
+                abs(float(metrics["max_drawdown_pct"])) - winner_drawdown_abs,
+            ) / max(winner_drawdown_abs, 5.0)
+            volatility_gap = max(
+                0.0,
+                float(metrics.get("equity_volatility_pct", 0.0)) - winner_volatility,
+            ) / max(winner_volatility, 1.0)
+
+            return_component = float(np.exp(-1.8 * return_gap))
+            drawdown_component = float(np.exp(-1.3 * drawdown_gap))
+            volatility_component = float(np.exp(-1.1 * volatility_gap))
+
+        variant_score = (
+            (0.5 * return_component)
+            + (0.3 * drawdown_component)
+            + (0.2 * volatility_component)
+        )
+        return_components.append(return_component)
+        drawdown_components.append(drawdown_component)
+        volatility_components.append(volatility_component)
+        variant_scores.append(variant_score)
+        per_variant_scores[variant_index] = float(variant_score * 100.0)
+
+    overall_score = float(np.mean(variant_scores) * 100.0) if variant_scores else 0.0
+    return_consistency_pct = float(np.mean(return_components) * 100.0) if return_components else 0.0
+    drawdown_consistency_pct = float(np.mean(drawdown_components) * 100.0) if drawdown_components else 0.0
+    volatility_consistency_pct = float(np.mean(volatility_components) * 100.0) if volatility_components else 0.0
+
+    return {
+        "score": overall_score,
+        "return_consistency_pct": return_consistency_pct,
+        "drawdown_consistency_pct": drawdown_consistency_pct,
+        "volatility_consistency_pct": volatility_consistency_pct,
+        "per_variant_scores": per_variant_scores,
+        "summary": (
+            "0 means the winner looks isolated versus the rest of the sample. "
+            "100 means the tested variants delivered nearly identical return, drawdown, and volatility."
+        ),
+    }
+
+
+def build_variant_summary_frame(
+    variant_results: list[dict],
+    winner_variant_index: int | None,
+    per_variant_scores: dict[int, float] | None = None,
+) -> pd.DataFrame:
+    rows = []
+    score_lookup = per_variant_scores or {}
+
+    for variant in sorted(variant_results, key=lambda item: int(item["variant_index"])):
+        metrics = variant.get("metrics") or {}
+        strategy_payload = variant.get("strategy") or variant.get("generated_strategy_json") or {}
+        strategy_id = ""
+        if isinstance(strategy_payload, dict):
+            strategy_id = str(strategy_payload.get("strategy_id", ""))
+
+        is_winner = winner_variant_index is not None and int(variant["variant_index"]) == int(winner_variant_index)
+        rows.append(
+            {
+                "Variant": variant["label"],
+                "Status": "Winner" if is_winner else ("Failed" if variant.get("error") else "OK"),
+                "Strategy ID": strategy_id,
+                "Total Return %": metrics.get("total_return_pct", np.nan),
+                "Max Drawdown %": metrics.get("max_drawdown_pct", np.nan),
+                "Equity Volatility %": metrics.get("equity_volatility_pct", np.nan),
+                "Sharpe": metrics.get("sharpe", np.nan),
+                "Win Rate %": metrics.get("win_rate_pct", np.nan),
+                "Trades": metrics.get("total_trades", np.nan),
+                "Confidence vs Winner": score_lookup.get(int(variant["variant_index"]), np.nan),
+                "Error": variant.get("error", ""),
+            }
+        )
+
+    return pd.DataFrame(rows)
 
 
 def build_equity_figure(curve_df: pd.DataFrame) -> go.Figure:
@@ -1334,6 +2220,534 @@ def render_retry_panel() -> bool:
         return st.button("Retry Strategy", use_container_width=True, key="retry_strategy_button")
 
 
+def increment_library_deployment_count(library_id: str):
+    if not library_id:
+        return
+    item = st.session_state.strategy_library.get(str(library_id))
+    if item is None:
+        return
+    item["deployed_count"] = int(item.get("deployed_count", 0)) + 1
+
+
+def resolve_strategy_item(
+    *,
+    library_id: str,
+    source_label: str,
+    strategy_payload: dict,
+    metrics: dict,
+    curve_df: pd.DataFrame,
+    trades_df: pd.DataFrame,
+) -> dict:
+    existing = st.session_state.strategy_library.get(str(library_id))
+    if existing is not None:
+        return existing
+    return build_strategy_library_item(
+        library_id=str(library_id),
+        source_label=source_label,
+        strategy_payload=strategy_payload,
+        metrics=metrics,
+        curve_df=curve_df,
+        trades_df=trades_df,
+    )
+
+
+def render_backtest_results(backtest_state: dict):
+    if not backtest_state:
+        return
+
+    input_mode = str(backtest_state.get("input_mode", ""))
+    strategy = backtest_state["strategy"]
+    results_df = backtest_state["results_df"]
+    all_data_df = backtest_state["all_data_df"]
+    trades_df = backtest_state["trades_df"]
+    curve_df = backtest_state["curve_df"]
+    metrics = backtest_state["metrics"]
+    variant_results = backtest_state.get("variant_results", [])
+    prompt_robustness = backtest_state.get("prompt_robustness", {})
+    best_variant_index = int(backtest_state.get("best_variant_index", 1) or 1)
+    run_id = str(backtest_state.get("run_id", "latest"))
+    source_mode = "Natural Language" if input_mode == "Natural Language" else "Strategy JSON"
+    backtester = load_backtester_module()
+
+    st.markdown("<div class='pq-section-title'>Backtesting Lab</div>", unsafe_allow_html=True)
+    st.markdown(
+        "<div class='pq-section-subtitle'>Generate, compare, and promote strategies without losing the latest successful run.</div>",
+        unsafe_allow_html=True,
+    )
+
+    header_col, meta_col = st.columns([0.72, 0.28])
+    with header_col:
+        st.subheader("Latest Result")
+        if input_mode == "Natural Language" and len(variant_results) > 1:
+            st.caption(
+                "Winner selected by total return, with lower drawdown and lower volatility used as tie-breakers."
+            )
+        else:
+            st.caption("The latest successful backtest stays pinned here for deployment and portfolio building.")
+    with meta_col:
+        st.metric("Source", source_mode)
+
+    best_library_id = f"{run_id}_{best_variant_index}"
+    best_item = resolve_strategy_item(
+        library_id=best_library_id,
+        source_label=strategy.get("strategy_id", "Strategy"),
+        strategy_payload=strategy,
+        metrics=metrics,
+        curve_df=curve_df,
+        trades_df=trades_df,
+    )
+
+    strategy_col, metrics_col = st.columns([1.05, 0.95], gap="large")
+    with strategy_col:
+        render_strategy_card(
+            best_item,
+            prefix=f"backtest_best_{run_id}",
+            show_deploy=True,
+        )
+
+    with metrics_col:
+        st.subheader("Metrics")
+        if input_mode == "Natural Language":
+            st.metric("Prompt Robustness", f"{float(prompt_robustness.get('score', 0.0)):.0f}/100")
+            st.caption(
+                str(prompt_robustness.get("summary", "")).strip()
+                or "Higher means the other prompt variants behaved more like the winner."
+            )
+            r1, r2, r3 = st.columns(3)
+            successful_variants = [
+                variant for variant in variant_results if not variant.get("error") and variant.get("metrics") is not None
+            ]
+            r1.metric("Variants Tested", str(len(variant_results)))
+            r2.metric("Successful Backtests", str(len(successful_variants)))
+            winner_variant = next(
+                (variant for variant in variant_results if int(variant["variant_index"]) == best_variant_index),
+                None,
+            )
+            r3.metric("Winner", winner_variant["label"] if winner_variant is not None else "n/a")
+
+        m1, m2, m3, m4 = st.columns(4)
+        m1.metric("Final Equity", f"{float(metrics['final_equity']):.2f}")
+        m2.metric("Total Return", f"{float(metrics['total_return_pct']):.2f}%")
+        m3.metric("Win Rate", f"{float(metrics['win_rate_pct']):.2f}%")
+        m4.metric("Total Trades", str(int(metrics["total_trades"])))
+
+        m5, m6, m7 = st.columns(3)
+        m5.metric("Max Drawdown", f"{float(metrics['max_drawdown_pct']):.2f}%")
+        m6.metric("Volatility", f"{float(metrics['equity_volatility_pct']):.2f}%")
+        sharpe_text = "n/a" if np.isnan(float(metrics["sharpe"])) else f"{float(metrics['sharpe']):.2f}"
+        m7.metric("Sharpe", sharpe_text)
+
+    chart_left, chart_right = st.columns(2, gap="large")
+
+    with chart_left:
+        st.plotly_chart(build_equity_figure(curve_df), use_container_width=True)
+
+    with chart_right:
+        st.plotly_chart(build_drawdown_figure(curve_df), use_container_width=True)
+
+    with st.expander("Show Market View", expanded=False):
+        st.caption(
+            "Drag and zoom through the full period with OHLCV candles, trade markers, and strategy indicators."
+        )
+        st.plotly_chart(
+            build_backtest_market_figure(all_data_df, trades_df, strategy, results_df, backtester),
+            use_container_width=True,
+            config={"scrollZoom": True, "displaylogo": False},
+        )
+
+    with st.expander("Show Trades", expanded=False):
+        if trades_df.empty:
+            st.info("No closed trades were generated.")
+        else:
+            st.dataframe(trades_df, use_container_width=True)
+
+    with st.expander("Show Comparison Table", expanded=False):
+        st.dataframe(results_df, use_container_width=True)
+
+    with st.expander("Show Equity Curve Data", expanded=False):
+        st.dataframe(curve_df, use_container_width=True)
+
+    if input_mode == "Natural Language":
+        with st.expander("Prompt Robustness Details", expanded=False):
+            c1, c2, c3 = st.columns(3)
+            c1.metric(
+                "Return Consistency",
+                f"{float(prompt_robustness.get('return_consistency_pct', 0.0)):.0f}/100",
+            )
+            c2.metric(
+                "Drawdown Consistency",
+                f"{float(prompt_robustness.get('drawdown_consistency_pct', 0.0)):.0f}/100",
+            )
+            c3.metric(
+                "Volatility Consistency",
+                f"{float(prompt_robustness.get('volatility_consistency_pct', 0.0)):.0f}/100",
+            )
+            if len(variant_results) == 1:
+                st.caption(
+                    "A single generated strategy cannot prove robustness. Use 3 or 7 variants to compare prompt stability."
+                )
+
+    if input_mode == "Natural Language":
+        with st.expander("Variant Summary", expanded=False):
+            variant_summary_frame = build_variant_summary_frame(
+                variant_results,
+                best_variant_index,
+                prompt_robustness.get("per_variant_scores", {}),
+            )
+            st.dataframe(variant_summary_frame, use_container_width=True, hide_index=True)
+
+        st.markdown("<div class='pq-section-subtitle'>Generated Strategy Variants</div>", unsafe_allow_html=True)
+        st.caption(
+            "Each variant comes from an independent call with the same prompt. Large dispersion is a warning sign for overfitting."
+        )
+        for variant in sorted(variant_results, key=lambda item: int(item["variant_index"])):
+            is_winner = int(variant["variant_index"]) == best_variant_index
+            variant_title = variant["label"] + (" (Winner)" if is_winner else "")
+            variant_strategy = variant.get("strategy") or variant.get("generated_strategy_json")
+            confidence_vs_winner = prompt_robustness.get("per_variant_scores", {}).get(
+                int(variant["variant_index"]),
+                np.nan,
+            )
+            with st.expander(variant_title, expanded=is_winner):
+                if variant_strategy is not None and not variant.get("error"):
+                    variant_metrics = variant.get("metrics") or {}
+                    interval, asset = _extract_strategy_market(variant_strategy)
+                    brief = build_strategy_brief(variant_strategy)
+                    chip_html = (
+                        f"<div class='pq-chip-row'>"
+                        f"<span class='pq-chip'>{asset}</span>"
+                        f"<span class='pq-chip'>{interval}</span>"
+                        f"<span class='pq-chip'>Return {float(variant_metrics.get('total_return_pct', 0.0)):.1f}%</span>"
+                        f"<span class='pq-chip'>DD {float(variant_metrics.get('max_drawdown_pct', 0.0)):.1f}%</span>"
+                        f"<span class='pq-chip'>Trades {int(variant_metrics.get('total_trades', 0))}</span>"
+                        f"</div>"
+                    )
+                    st.markdown(
+                        (
+                            "<div class='pq-card'>"
+                            f"<div class='pq-card-title'>{variant_strategy.get('strategy_id', variant['label'])}</div>"
+                            f"<div class='pq-card-copy'>{brief}</div>"
+                            f"{chip_html}"
+                            "</div>"
+                        ),
+                        unsafe_allow_html=True,
+                    )
+                action_col, meta_col = st.columns([0.34, 0.66])
+                with action_col:
+                    if variant_strategy is not None and not variant.get("error"):
+                        render_deploy_strategy_button(
+                            variant_strategy,
+                            button_key=f"deploy_variant_{run_id}_{variant['variant_index']}",
+                            source_label=f"{variant['label']} / {variant_strategy.get('strategy_id', 'strategy')}",
+                            button_label="Deploy This Variant",
+                            library_id=f"{run_id}_{int(variant['variant_index'])}",
+                        )
+                with meta_col:
+                    if np.isfinite(float(confidence_vs_winner)):
+                        st.caption(f"Similarity to winner: `{float(confidence_vs_winner):.0f}/100`")
+                if variant.get("error"):
+                    st.error(variant["error"])
+                elif variant_strategy is not None:
+                    metric_cols = st.columns(4)
+                    variant_metrics = variant.get("metrics") or {}
+                    metric_cols[0].metric("Return", f"{float(variant_metrics.get('total_return_pct', 0.0)):.2f}%")
+                    metric_cols[1].metric("Drawdown", f"{float(variant_metrics.get('max_drawdown_pct', 0.0)):.2f}%")
+                    variant_sharpe = float(variant_metrics.get("sharpe", np.nan))
+                    metric_cols[2].metric("Sharpe", "n/a" if np.isnan(variant_sharpe) else f"{variant_sharpe:.2f}")
+                    metric_cols[3].metric("Trades", str(int(variant_metrics.get("total_trades", 0))))
+                    st.json(variant_strategy)
+                    variant_trades = variant.get("trades_df")
+                    if isinstance(variant_trades, pd.DataFrame) and not variant_trades.empty:
+                        st.dataframe(variant_trades.tail(20), use_container_width=True)
+                elif variant.get("raw_response_text"):
+                    st.code(variant["raw_response_text"], language="json")
+
+                logs_text = str(variant.get("logs_text", "")).strip()
+                if logs_text:
+                    st.caption("Execution Logs")
+                    st.code(logs_text)
+
+    with st.expander("Execution Logs", expanded=False):
+        best_variant = next(
+            (
+                variant
+                for variant in variant_results
+                if int(variant["variant_index"]) == best_variant_index
+            ),
+            None,
+        )
+        logs_text = str((best_variant or {}).get("logs_text", "")).strip()
+        if logs_text:
+            st.code(logs_text)
+        else:
+            st.caption("No execution logs captured.")
+
+
+def render_live_strategy_widget(deployment: dict):
+    meta = deployment.get("meta", {}) or {}
+    snapshot = deployment.get("snapshot", {}) or {}
+    deployment_id = str(deployment.get("deployment_id", ""))
+    strategy = snapshot.get("strategy") or {}
+    results_df = snapshot.get("results_df", pd.DataFrame())
+    all_data_df = snapshot.get("all_data_df", pd.DataFrame())
+    trades_df = snapshot.get("trades_df", pd.DataFrame())
+    curve_df = snapshot.get("curve_df", pd.DataFrame())
+    final_state = snapshot.get("final_state", {}) or {}
+    metrics = snapshot.get("metrics", {}) or {}
+    signal_state = snapshot.get("signal_state", {}) or {}
+    order_book = snapshot.get("order_book", {}) or {"bids": [], "asks": []}
+
+    library_item = st.session_state.strategy_library.get(str(meta.get("library_id", "")))
+    brief = library_item["brief"] if library_item is not None else build_strategy_brief(strategy)
+    strategy_id = str(meta.get("strategy_id") or strategy.get("strategy_id") or "Strategy")
+    product_id = str(meta.get("product_id") or snapshot.get("product_id") or "n/a")
+    interval = str(meta.get("interval") or snapshot.get("interval") or "n/a")
+    latest_price = float(snapshot.get("latest_price", np.nan))
+    if not np.isfinite(latest_price):
+        latest_price = float(final_state.get("mark_price", np.nan))
+    spread_bps = float(snapshot.get("spread_bps", np.nan))
+    eval_ms = float(snapshot.get("last_eval_duration_ms", np.nan))
+    open_trade_count = int(final_state.get("open_trade_count", 0))
+    signal_label = resolve_live_signal_label(
+        bool(signal_state.get("entry_allowed", False)),
+        bool(signal_state.get("pause_allowed", False)),
+        bool(signal_state.get("exit_allowed", False)),
+        open_trade_count,
+    )
+    connection_text = "CONNECTED" if snapshot.get("connected") else str(snapshot.get("status", "idle")).upper()
+    deployed_timestamp = coinbase_live.format_iso_timestamp(meta.get("deployed_at"))
+    price_change_24h_pct = float(snapshot.get("price_change_24h_pct", np.nan))
+
+    chip_html = (
+        f"<div class='pq-chip-row'>"
+        f"<span class='pq-chip'>{product_id}</span>"
+        f"<span class='pq-chip'>{interval}</span>"
+        f"<span class='pq-chip'>{signal_label}</span>"
+        f"<span class='pq-chip'>Return {float(metrics.get('total_return_pct', 0.0)):.1f}%</span>"
+        f"<span class='pq-chip'>DD {float(metrics.get('max_drawdown_pct', 0.0)):.1f}%</span>"
+        f"<span class='pq-chip'>Open {open_trade_count}</span>"
+        f"</div>"
+    )
+    st.markdown(
+        (
+            "<div class='pq-card'>"
+            f"<div class='pq-card-title'>{strategy_id}</div>"
+            f"<div class='pq-card-copy'>{brief}</div>"
+            f"{chip_html}"
+            "</div>"
+        ),
+        unsafe_allow_html=True,
+    )
+
+    meta_col, action_col = st.columns([0.72, 0.28])
+    with meta_col:
+        st.caption(
+            f"Deployed `{deployed_timestamp}` | Engine `{connection_text}` | "
+            f"Portfolio `{meta.get('portfolio_name') or 'Unassigned'}`"
+        )
+    with action_col:
+        if st.button("Stop", key=f"stop_live_deployment_{deployment_id}", use_container_width=True):
+            get_live_manager().stop(deployment_id)
+            st.rerun()
+
+    if snapshot.get("error"):
+        st.error(str(snapshot["error"]))
+
+    with st.expander(f"Show {strategy_id} Details", expanded=False):
+        a1, a2, a3, a4 = st.columns(4)
+        a1.metric("Last Price", f"{latest_price:,.2f}" if np.isfinite(latest_price) else "n/a")
+        a2.metric("Paper Equity", f"{float(metrics.get('final_equity', np.nan)):,.2f}")
+        a3.metric("Open PnL", f"{float(final_state.get('open_pnl', 0.0)):,.2f}")
+        a4.metric("Eval Latency", f"{eval_ms:.1f} ms" if np.isfinite(eval_ms) else "n/a")
+
+        b1, b2, b3, b4 = st.columns(4)
+        b1.metric("Spread Bps", f"{spread_bps:.2f}" if np.isfinite(spread_bps) else "n/a")
+        b2.metric("24h Change", f"{price_change_24h_pct:.2f}%" if np.isfinite(price_change_24h_pct) else "n/a")
+        b3.metric("Trades Processed", str(int(snapshot.get("processed_trade_count", 0))))
+        b4.metric("WS Messages", str(int(snapshot.get("processed_message_count", 0))))
+
+        if not all_data_df.empty:
+            chart_left, chart_right = st.columns(2, gap="large")
+            with chart_left:
+                st.plotly_chart(
+                    build_live_price_figure(
+                        all_data_df,
+                        product_id,
+                        interval,
+                        trades_df,
+                        final_state,
+                    ),
+                    use_container_width=True,
+                )
+            with chart_right:
+                if curve_df.empty:
+                    st.info("No live equity curve yet.")
+                else:
+                    st.plotly_chart(build_equity_figure(curve_df), use_container_width=True)
+
+        summary_left, summary_right = st.columns([1.1, 0.9], gap="large")
+        with summary_left:
+            signal_frame = pd.DataFrame(
+                [
+                    {"name": "entry_allowed", "value": bool(signal_state.get("entry_allowed", False))},
+                    {"name": "pause_allowed", "value": bool(signal_state.get("pause_allowed", False))},
+                    {"name": "exit_allowed", "value": bool(signal_state.get("exit_allowed", False))},
+                    {"name": "setup_active", "value": bool(final_state.get("setup_active", False))},
+                    {"name": "halted", "value": bool(final_state.get("halted", False))},
+                    {"name": "used_margin", "value": float(final_state.get("used_margin", 0.0))},
+                    {"name": "free_margin", "value": float(final_state.get("free_margin", 0.0))},
+                    {"name": "evaluation_count", "value": int(snapshot.get("evaluation_count", 0))},
+                    {"name": "last_message_time", "value": coinbase_live.format_iso_timestamp(snapshot.get("last_message_time"))},
+                    {"name": "last_trade_time", "value": coinbase_live.format_iso_timestamp(snapshot.get("last_trade_time"))},
+                ]
+            )
+            st.dataframe(signal_frame, use_container_width=True, hide_index=True)
+        with summary_right:
+            open_trade_frame = pd.DataFrame(final_state.get("open_trades", []))
+            if open_trade_frame.empty:
+                st.info("No paper trades are currently open.")
+            else:
+                st.dataframe(open_trade_frame, use_container_width=True)
+
+        book_left, book_right = st.columns(2, gap="large")
+        with book_left:
+            st.caption("Bids")
+            st.dataframe(
+                build_order_book_frame(order_book.get("bids", [])),
+                use_container_width=True,
+                hide_index=True,
+            )
+        with book_right:
+            st.caption("Asks")
+            st.dataframe(
+                build_order_book_frame(order_book.get("asks", [])),
+                use_container_width=True,
+                hide_index=True,
+            )
+
+        st.markdown("**Closed Trades**")
+        if trades_df.empty:
+            st.info("No paper trades have closed in the current live window.")
+        else:
+            st.dataframe(trades_df.tail(30), use_container_width=True)
+
+        if not results_df.empty:
+            st.markdown("**Backtest Rule Table**")
+            st.dataframe(results_df, use_container_width=True)
+
+        if not all_data_df.empty:
+            st.markdown("**Latest Market Data**")
+            st.dataframe(all_data_df.tail(50), use_container_width=True)
+
+
+@st.fragment(run_every="1s")
+def render_live_deployment_queue():
+    pending_items = sorted(
+        list(st.session_state.get("pending_live_deployments", [])),
+        key=lambda item: float(item.get("deploy_at_epoch", 0.0)),
+    )
+    if not pending_items:
+        return
+
+    now_epoch = time.time()
+    waiting_items = []
+    due_items = []
+    for item in pending_items:
+        if float(item.get("deploy_at_epoch", 0.0)) <= now_epoch:
+            due_items.append(item)
+        else:
+            waiting_items.append(item)
+
+    st.markdown("<div class='pq-section-subtitle'>Deployment Queue</div>", unsafe_allow_html=True)
+    for item in waiting_items:
+        remaining = max(0, int(np.ceil(float(item["deploy_at_epoch"]) - now_epoch)))
+        queue_col, queue_meta_col = st.columns([0.74, 0.26])
+        with queue_col:
+            st.warning(
+                f"`{item['source_label']}` is queued for `{item['product_id']}` / `{item['interval']}`."
+            )
+        with queue_meta_col:
+            st.metric("Deploy In", f"{remaining}s")
+
+    if not due_items:
+        st.caption("Queued strategies are handed to the Coinbase WebSocket engine automatically after 5 seconds.")
+        return
+
+    manager = get_live_manager()
+    deployment_history = list(st.session_state.get("last_live_deployments", []))
+    for item in due_items:
+        deployment_id = manager.deploy_strategy(
+            strategy_payload=item["strategy_payload"],
+            product_id=item["product_id"],
+            interval=item["interval"],
+            candle_limit=int(item["candle_limit"]),
+            order_book_depth=int(item["order_book_depth"]),
+            source_label=item["source_label"],
+            portfolio_name=item.get("portfolio_name", ""),
+            library_id=item.get("library_id", ""),
+        )
+        increment_library_deployment_count(item.get("library_id", ""))
+        deployment_history.insert(
+            0,
+            {
+                **item,
+                "deployment_id": deployment_id,
+                "deployed_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC"),
+            },
+        )
+
+    st.session_state.last_live_deployments = deployment_history[:50]
+    st.session_state.pending_live_deployments = waiting_items
+    st.rerun()
+
+
+def render_integrated_live_terminal():
+    refresh_period = f"{int(st.session_state.live_refresh_seconds)}s" if st.session_state.live_auto_refresh else None
+
+    @st.fragment(run_every=refresh_period)
+    def _render():
+        manager = get_live_manager()
+        deployments = manager.snapshot_all()
+        active_count = len(deployments)
+        queued_count = len(st.session_state.get("pending_live_deployments", []))
+        portfolio_count = len(st.session_state.get("portfolios", []))
+
+        st.markdown("<div class='pq-section-title'>Live Terminal</div>", unsafe_allow_html=True)
+        st.markdown(
+            "<div class='pq-section-subtitle'>Run multiple Coinbase paper deployments side by side, then organize backtested strategies into execution portfolios.</div>",
+            unsafe_allow_html=True,
+        )
+
+        stats_col_1, stats_col_2, stats_col_3 = st.columns(3)
+        stats_col_1.metric("Active Deployments", str(active_count))
+        stats_col_2.metric("Queued", str(queued_count))
+        stats_col_3.metric("Portfolios", str(portfolio_count))
+
+        recent_deployments = st.session_state.get("last_live_deployments", [])[:5]
+        if recent_deployments:
+            recent_text = " | ".join(
+                f"{item['source_label']} -> {item['product_id']}/{item['interval']} at {item['deployed_at_utc']}"
+                for item in recent_deployments
+            )
+            st.caption(f"Recent deployments: {recent_text}")
+
+        if not deployments:
+            st.info(
+                "No strategy is live yet. Backtest a strategy in the lab, click deploy, or deploy an entire portfolio."
+            )
+            if st.session_state.get("live_auto_refresh"):
+                st.caption("The terminal is auto-refreshing and will populate as soon as a deployment goes live.")
+        else:
+            columns = st.columns(2, gap="large")
+            for index, deployment in enumerate(deployments):
+                with columns[index % 2]:
+                    render_live_strategy_widget(deployment)
+
+        render_portfolio_workbench()
+
+    _render()
+
+
 ensure_editor_state()
 
 with st.sidebar:
@@ -1393,25 +2807,52 @@ with st.sidebar:
             key="selected_reasoning_effort",
         )
         st.caption(REASONING_EFFORT_OPTIONS[selected_reasoning_effort])
+        strategy_variant_count = st.radio(
+            "Strategy Variants",
+            options=list(STRATEGY_VARIANT_OPTIONS),
+            key="selected_strategy_variant_count",
+            horizontal=True,
+        )
+        st.caption(
+            "Send the same prompt independently "
+            f"{strategy_variant_count} time(s) and keep the most profitable result."
+        )
         user_prompt = st.session_state.user_prompt_text
         st.caption("Natural language mode requires a working OpenAI API key.")
-        st.caption("It can take 1-2 minutes to generate and run a strategy.")
+        st.caption(
+            "It can take 1-2 minutes per generated strategy to create and run the full sample."
+        )
+
+    with st.expander("Live Deployment", expanded=False):
+        st.text_input("Coinbase Product ID", key="live_product_id")
+        st.selectbox("Live Interval", options=list(SUPPORTED_LIVE_INTERVALS), key="live_interval")
+        st.slider("Live Candle Lookback", min_value=120, max_value=350, key="live_candle_limit")
+        st.slider("Order Book Depth", min_value=5, max_value=25, key="live_order_book_depth")
+        st.slider("Live UI Refresh", min_value=1, max_value=30, key="live_refresh_seconds")
+        st.toggle("Auto Refresh Live Terminal", key="live_auto_refresh")
+        st.caption(
+            "Deploy buttons use this Coinbase product and interval. "
+            "The live engine remaps the selected strategy to the target market."
+        )
 
     run_button = st.button("Run Backtest", type="primary", use_container_width=True)
 
 
+lab_tab, live_tab = st.tabs(["Backtesting Lab", "Live Terminal"])
+
 retry_button = False
-if input_mode == "Strategy JSON":
-    render_strategy_tutorial()
-    editor_col, copilot_col = st.columns([1.75, 1.1], gap="large")
-    with editor_col:
-        strategy_json_text = render_strategy_editor()
-    with copilot_col:
-        render_dsl_copilot(st.session_state.strategy_json_text)
-else:
-    user_prompt = render_prompt_editor()
-    retry_button = render_retry_panel()
-    render_natural_language_tutorial()
+with lab_tab:
+    if input_mode == "Strategy JSON":
+        render_strategy_tutorial()
+        editor_col, copilot_col = st.columns([1.75, 1.1], gap="large")
+        with editor_col:
+            strategy_json_text = render_strategy_editor()
+        with copilot_col:
+            render_dsl_copilot(st.session_state.strategy_json_text)
+    else:
+        user_prompt = render_prompt_editor()
+        retry_button = render_retry_panel()
+        render_natural_language_tutorial()
 
 
 action = None
@@ -1422,10 +2863,9 @@ elif retry_button:
 
 
 if action is not None:
-    logs_buffer = io.StringIO()
     status = st.status("Preparing backtest...", expanded=True)
-    strategy_payload = None
-    generated_strategy_json = None
+    generated_variants: list[dict] = []
+    variant_results: list[dict] = []
 
     try:
         status.write("Loading backtester module.")
@@ -1434,12 +2874,23 @@ if action is not None:
         if input_mode == "Strategy JSON":
             status.write("Parsing strategy JSON.")
             strategy_payload = json.loads(strategy_json_text)
+            generated_variants = [
+                {
+                    "variant_index": 1,
+                    "label": "Strategy 1",
+                    "strategy_payload": strategy_payload,
+                    "generated_strategy_json": strategy_payload,
+                    "raw_response_text": serialize_payload_for_display(strategy_payload),
+                    "error": None,
+                }
+            ]
         else:
             selected_model = st.session_state.selected_llm_model
             selected_reasoning_effort = st.session_state.selected_reasoning_effort
+            selected_variant_count = int(st.session_state.selected_strategy_variant_count)
             if action == "retry":
                 status.write(
-                    "Regenerating strategy from feedback with OpenAI "
+                    "Regenerating strategy variants from feedback with OpenAI "
                     f"using {selected_model} ({selected_reasoning_effort})."
                 )
                 prompt_to_send = build_retry_prompt(
@@ -1448,90 +2899,95 @@ if action is not None:
                 )
             else:
                 status.write(
-                    "Generating strategy from natural language with OpenAI "
+                    "Generating strategy variants from natural language with OpenAI "
                     f"using {selected_model} ({selected_reasoning_effort})."
                 )
                 prompt_to_send = user_prompt
-            strategy_payload = backtester.request_strategy_from_llm(
-                prompt_to_send,
-                backtester.system_prompt,
-                model_name=selected_model,
-                reasoning_effort=selected_reasoning_effort,
+            status.write(
+                f"Requesting {selected_variant_count} strategy variant(s) from the model."
             )
-            generated_strategy_json = backtester.parse_strategy_payload(strategy_payload)
+            generated_variants = request_strategy_variants(
+                backtester,
+                prompt_to_send,
+                selected_variant_count,
+                selected_model,
+                selected_reasoning_effort,
+            )
+            generated_count = sum(1 for variant in generated_variants if not variant.get("error"))
             if action == "retry":
-                status.write("Strategy regeneration completed.")
+                status.write(
+                    f"Strategy regeneration completed for {generated_count} "
+                    f"of {selected_variant_count} variant(s)."
+                )
             else:
-                status.write("Strategy generation completed.")
+                status.write(
+                    f"Strategy generation completed for {generated_count} "
+                    f"of {selected_variant_count} variant(s)."
+                )
 
-        status.write("Fetching market data and building indicators.")
-        with contextlib.redirect_stdout(logs_buffer):
-            strategy, results_df, all_data_df = backtester.build_backtest_inputs(strategy_payload)
+        variant_results = [variant.copy() for variant in generated_variants if variant.get("error")]
+        generated_successes = [variant for variant in generated_variants if not variant.get("error")]
+        if not generated_successes:
+            raise RuntimeError("All strategy generations failed.")
 
-        status.write("Running portfolio simulation.")
-        with contextlib.redirect_stdout(logs_buffer):
-            trades_df, curve_df = backtester.run_backtest(all_data_df, strategy_payload=strategy)
+        total_generated_successes = len(generated_successes)
+        for offset, variant in enumerate(generated_successes, start=1):
+            status.write(
+                f"Backtesting {variant['label']} "
+                f"({offset}/{total_generated_successes})."
+            )
+            try:
+                variant_results.append(
+                    {
+                        **variant,
+                        **run_strategy_variant_backtest(backtester, variant["strategy_payload"]),
+                    }
+                )
+            except Exception as exc:
+                variant_results.append(
+                    {
+                        **variant,
+                        "error": str(exc),
+                        "strategy": None,
+                        "results_df": None,
+                        "all_data_df": None,
+                        "trades_df": None,
+                        "curve_df": None,
+                        "metrics": None,
+                        "logs_text": "",
+                    }
+                )
+
+        successful_variants = [
+            variant
+            for variant in variant_results
+            if not variant.get("error") and variant.get("metrics") is not None
+        ]
+        if not successful_variants:
+            raise RuntimeError("All tested strategies failed during backtest.")
 
         status.update(label="Backtest completed.", state="complete")
 
-        metrics = compute_metrics(trades_df, curve_df, backtester.START_EQUITY)
-
-        top_left, top_right = st.columns([1.1, 0.9])
-
-        with top_left:
-            st.subheader("Strategy")
-            st.json(strategy)
-
-        with top_right:
-            st.subheader("Metrics")
-            m1, m2, m3 = st.columns(3)
-            m1.metric("Final Equity", f"{metrics['final_equity']:.2f}")
-            m2.metric("Total Return", f"{metrics['total_return_pct']:.2f}%")
-            m3.metric("Win Rate", f"{metrics['win_rate_pct']:.2f}%")
-
-            m4, m5, m6 = st.columns(3)
-            m4.metric("Max Drawdown", f"{metrics['max_drawdown_pct']:.2f}%")
-            sharpe_text = "n/a" if np.isnan(metrics["sharpe"]) else f"{metrics['sharpe']:.2f}"
-            m5.metric("Sharpe", sharpe_text)
-            m6.metric("Total Trades", str(metrics["total_trades"]))
-
-        chart_left, chart_right = st.columns(2)
-
-        with chart_left:
-            st.plotly_chart(build_equity_figure(curve_df), use_container_width=True)
-
-        with chart_right:
-            st.plotly_chart(build_drawdown_figure(curve_df), use_container_width=True)
-
-        st.subheader("Market View")
-        st.caption(
-            "Opens on the latest candles by default. Drag to pan left, or zoom out to see the full backtest period "
-            "with OHLCV candles, entry and exit markers, and every indicator referenced by the strategy."
+        ranked_variants = rank_strategy_variants(successful_variants)
+        best_variant = ranked_variants[0]
+        prompt_robustness = compute_prompt_robustness_score(
+            variant_results,
+            best_variant["variant_index"],
         )
-        st.plotly_chart(
-            build_backtest_market_figure(all_data_df, trades_df, strategy, results_df, backtester),
-            use_container_width=True,
-            config={"scrollZoom": True, "displaylogo": False},
+        persist_backtest_state(
+            run_id=int(time.time() * 1000),
+            input_mode=input_mode,
+            best_variant_index=best_variant["variant_index"],
+            prompt_robustness=prompt_robustness,
+            strategy=best_variant["strategy"],
+            results_df=best_variant["results_df"],
+            all_data_df=best_variant["all_data_df"],
+            trades_df=best_variant["trades_df"],
+            curve_df=best_variant["curve_df"],
+            metrics=best_variant["metrics"],
+            variant_results=variant_results,
         )
-
-        with st.expander("Trades", expanded=True):
-            if trades_df.empty:
-                st.info("No closed trades were generated.")
-            else:
-                st.dataframe(trades_df, use_container_width=True)
-
-        with st.expander("Comparison Table"):
-            st.dataframe(results_df, use_container_width=True)
-
-        with st.expander("Equity Curve Data"):
-            st.dataframe(curve_df, use_container_width=True)
-
-        with st.expander("Execution Logs"):
-            logs_text = logs_buffer.getvalue().strip()
-            if logs_text:
-                st.code(logs_text)
-            else:
-                st.caption("No execution logs captured.")
+        sync_strategy_library_from_backtest_state(st.session_state.last_backtest_state)
 
     except json.JSONDecodeError as exc:
         status.update(label="Backtest failed.", state="error")
@@ -1546,14 +3002,27 @@ if action is not None:
     except Exception as exc:
         status.update(label="Backtest failed.", state="error")
         st.error(str(exc))
-        if input_mode == "Natural Language" and generated_strategy_json is not None:
-            with st.expander("Generated Strategy JSON", expanded=True):
-                st.json(generated_strategy_json)
-        logs_text = logs_buffer.getvalue().strip()
-        if logs_text:
-            with st.expander("Execution Logs", expanded=True):
-                st.code(logs_text)
+        if input_mode == "Natural Language" and generated_variants:
+            with st.expander("Generated Strategy Variants", expanded=True):
+                for variant in sorted(generated_variants, key=lambda item: int(item["variant_index"])):
+                    with st.expander(variant["label"], expanded=bool(variant.get("error"))):
+                        if variant.get("error"):
+                            st.error(variant["error"])
+                        variant_strategy = variant.get("generated_strategy_json")
+                        if variant_strategy is not None:
+                            st.json(variant_strategy)
+                        elif variant.get("raw_response_text"):
+                            st.code(variant["raw_response_text"], language="json")
 
+if st.session_state.get("last_backtest_state") is not None:
+    sync_strategy_library_from_backtest_state(st.session_state.last_backtest_state)
 
-st.markdown("---")
+with lab_tab:
+    if st.session_state.get("last_backtest_state") is not None:
+        render_backtest_results(st.session_state.last_backtest_state)
+
+with live_tab:
+    render_live_deployment_queue()
+    render_integrated_live_terminal()
+
 st.caption(f"Frontend file: {Path(__file__).name}")

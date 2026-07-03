@@ -2453,7 +2453,13 @@ def new_trade(trade_id, entry_i, entry_price, qty, sl_price, tp_price, trailing_
 # ============================================================
 # Backtest
 # ============================================================
-def run_backtest(all_data_df: pd.DataFrame, strategy_payload=None):
+def run_backtest(
+    all_data_df: pd.DataFrame,
+    strategy_payload=None,
+    *,
+    close_open_trades_at_end: bool = True,
+    return_state: bool = False,
+):
     strategy = parse_strategy_payload(strategy_payload) if strategy_payload is not None else {}
     risk_management = normalize_strategy_risk_management(strategy)
     active_conditions = strategy.get("active_conditions", {}) if isinstance(strategy, dict) else {}
@@ -2531,6 +2537,58 @@ def run_backtest(all_data_df: pd.DataFrame, strategy_payload=None):
         if qty_sum == 0:
             return None
         return float(sum(tr["qty"] * tr["entry_price"] for tr in open_trades) / qty_sum)
+
+    def build_runtime_summary(mark_price: float | None) -> dict:
+        if mark_price is None or not np.isfinite(mark_price):
+            mark_price = np.nan
+
+        open_pnl = calc_open_pnl(float(mark_price)) if np.isfinite(mark_price) else 0.0
+        used_margin = calc_used_margin(float(mark_price)) if np.isfinite(mark_price) else 0.0
+        equity = cash + open_pnl
+        free_margin = equity - used_margin
+        margin_level = np.inf if used_margin <= 0 else (equity / used_margin)
+        avg_entry = avg_entry_price()
+
+        open_trade_snapshots = []
+        for trade in open_trades:
+            open_trade_snapshots.append(
+                {
+                    "trade_id": int(trade["trade_id"]),
+                    "entry_i": int(trade["entry_i"]),
+                    "entry_price": float(trade["entry_price"]),
+                    "qty": float(trade["qty"]),
+                    "sl_price": float(trade["sl_price"]),
+                    "tp_price": float(trade["tp_price"]) if trade["tp_price"] is not None else None,
+                    "fee_entry": float(trade["fee_entry"]),
+                    "peak_price": float(trade["peak_price"]),
+                    "trailing_active": bool(trade["trailing_active"]),
+                    "trail_stop_price": (
+                        float(trade["trail_stop_price"])
+                        if trade["trail_stop_price"] is not None
+                        else None
+                    ),
+                    "mfe": float(trade["mfe"]),
+                    "mae": float(trade["mae"]),
+                }
+            )
+
+        return {
+            "cash": float(cash),
+            "realized_pnl": float(realized_pnl),
+            "open_pnl": float(open_pnl),
+            "equity": float(equity),
+            "used_margin": float(used_margin),
+            "free_margin": float(free_margin),
+            "margin_level": float(margin_level),
+            "mark_price": float(mark_price) if np.isfinite(mark_price) else np.nan,
+            "avg_entry_price": float(avg_entry) if avg_entry is not None else np.nan,
+            "open_trade_count": int(len(open_trades)),
+            "setup_active": bool(setup_active),
+            "setup_entry_i": int(setup_entry_i) if setup_entry_i is not None else -1,
+            "setup_trade_count": int(setup_trade_count),
+            "halted": bool(halted),
+            "open_trades": open_trade_snapshots,
+        }
 
     def close_all(i: int, reason: str):
         nonlocal cash, realized_pnl, open_trades, setup_active, setup_entry_i, setup_trade_count
@@ -2805,8 +2863,12 @@ def run_backtest(all_data_df: pd.DataFrame, strategy_payload=None):
             if (not setup_active) or (setup_trade_count < int(MAX_TRADES_PER_SETUP)):
                 _ = try_open_trade(i, reason="ENTRY_SIGNAL")
 
-    if open_trades:
+    final_mark_price = float(price[-1]) if N > 0 else np.nan
+
+    if open_trades and close_open_trades_at_end:
         close_all(N - 1, reason="EOD_CLOSE")
+
+    final_state = build_runtime_summary(final_mark_price)
 
     trades_df = pd.DataFrame(
         closed_trades,
@@ -2840,6 +2902,9 @@ def run_backtest(all_data_df: pd.DataFrame, strategy_payload=None):
         },
         index=df.index,
     )
+
+    if return_state:
+        return trades_df, curve_df, final_state
 
     return trades_df, curve_df
 
