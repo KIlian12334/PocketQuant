@@ -1365,6 +1365,8 @@ def render_portfolio_workbench():
     for portfolio in st.session_state.portfolios:
         items = get_portfolio_items(portfolio)
         metrics, portfolio_curve = compute_portfolio_metrics_from_items(items)
+        sharpe_value = float(metrics["sharpe"])
+        sharpe_label = "n/a" if np.isnan(sharpe_value) else f"{sharpe_value:.2f}"
         portfolio_col, deploy_col = st.columns([0.72, 0.28])
         with portfolio_col:
             st.markdown(
@@ -1375,7 +1377,7 @@ def render_portfolio_workbench():
                     f"<div class='pq-chip-row'>"
                     f"<span class='pq-chip'>Return {float(metrics['total_return_pct']):.1f}%</span>"
                     f"<span class='pq-chip'>DD {float(metrics['max_drawdown_pct']):.1f}%</span>"
-                    f"<span class='pq-chip'>Sharpe {'n/a' if np.isnan(float(metrics['sharpe'])) else f'{float(metrics['sharpe']):.2f}'}</span>"
+                    f"<span class='pq-chip'>Sharpe {sharpe_label}</span>"
                     f"<span class='pq-chip'>Trades {int(metrics['total_trades'])}</span>"
                     "</div></div>"
                 ),
