@@ -1,0 +1,14 @@
+.git
+.venv
+.vscode
+.yfinance_cache
+__pycache__
+*.pyc
+*.pyo
+*.log
+*.out.log
+*.err.log
+settings.json
+temp_backtester.py
+rawdata
+main
