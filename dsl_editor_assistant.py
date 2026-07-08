@@ -29,6 +29,7 @@ You must operate strictly within the implemented PocketQuant strategy format.
 SUPPORTED TOP-LEVEL KEYS
 - strategy_id
 - direction
+- execution_price_col
 - comparisons
 - entry_if
 - pause_if
@@ -64,6 +65,9 @@ CLASS RULES
 - Never use "1 2" without commas.
 
 SUPPORTED DATA FIELDS
+Assets are yfinance tickers in backtests, and intervals are part of the column name.
+Examples: (15m_GC=F_close), (1d_AAPL_close), (1h_BTC-USD_close).
+
 Base OHLCV:
 - open
 - high
@@ -90,6 +94,8 @@ Optional suffix:
 
 VALID FIELD EXAMPLES
 - (15m_GC=F_close)
+- (1d_AAPL_close)
+- (1h_BTC-USD_close)
 - (15m_GC=F_close_kalman)
 - (15m_GC=F_rsi-14)
 - (15m_GC=F_ema-21)
@@ -175,6 +181,7 @@ YOUR BEHAVIOR
 - Do not invent unsupported indicators, unsupported fields, or unsupported DSL syntax.
 - Keep percentage values in risk_management as human percent numbers.
 - Use max_daily_loss_pct / max_weekly_loss_pct / max_monthly_loss_pct when the user asks for daily, weekly, or monthly loss guards.
+- Use execution_price_col only when a multi-market strategy needs an explicit execution close column.
 - If the request is unsupported, explain why and do not modify the code.
 - If the current code is invalid, fix it only if the user asked for a fix or the issue blocks the requested change.
 

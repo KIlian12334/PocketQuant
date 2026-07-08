@@ -20,6 +20,7 @@ indicators_without_lookback = ['macdsignal',"macdline","macdhist"] #enthält auc
 
 intervals = ['1m','5m','15m','30m','1h','4h','1d','1w','1mo']
 
+# Examples only. Any ticker accepted by fetch_market_data's yfinance backend can be used.
 assets = ['GC=F','AAPL']
 
 operator_statements = ['>','<','==','=<','=>','!=']
@@ -37,6 +38,8 @@ all your outputs must be in a clean json schema consisting only the allowed comp
 in order to backtest, you use a unique dsl which is used to backtest the strategies algorithmically.
 
 a dataframe will be calculated including all the used indicators and ohlcv data. it will be aligned for all used assets and intervals.
+Assets are yfinance tickers, not a closed enum. Use the asset/timeframe requested by the user when possible.
+Supported intervals are: 1m, 5m, 15m, 30m, 1h, 4h, 1d, 1w, 1mo.
 
 the base of backtesting will be defining comparisons and bringing them together in conditions.
 
@@ -61,7 +64,9 @@ there will be an iteration over all timestamps comparing the field_a and field_b
                         or  indicators without lookback: ("macdsignal", "macdline", "macdhist")
                          or  events/structures: ("resistancestrength", "resistanceproximity", "supportstrength", "supportproximity")
 
-you can refer to dataframe columns like so: (interval_asset_column) e.g. 15m_GC=F_close.
+you can refer to dataframe columns like so: (interval_asset_column) e.g. 15m_GC=F_close or 1d_AAPL_close.
+If a strategy references multiple assets or intervals, the execution price defaults to the first close column referenced by the strategy.
+You may optionally set a top-level execution_price_col like "1d_AAPL_close" when the execution market should be explicit.
 
 after choosing the column, you can apply various operations which will all result in a singular number.
 
@@ -2159,7 +2164,8 @@ def eval_active_condition_action(
 
 # CONFIG
 # ============================================================
-PRICE_COL = "15m_GC=F_close"
+DEFAULT_PRICE_COL = "15m_GC=F_close"
+PRICE_COL = DEFAULT_PRICE_COL
 
 # Fees / slippage (simple)
 FEE_RATE = 0.0002          # 2 bps per fill
@@ -2382,6 +2388,104 @@ def _period_key_from_timestamp(timestamp, horizon: str) -> str | None:
         return timestamp.strftime("%Y-%m")
     raise ValueError(f"Unsupported period horizon: {horizon}")
 
+def _normalize_price_col_candidate(value) -> str | None:
+    if value is None:
+        return None
+    text = str(value).strip()
+    if not text:
+        return None
+    if text.startswith("(") and text.endswith(")"):
+        text = text[1:-1].strip()
+    return text or None
+
+
+def _ordered_strategy_interval_assets(strategy_payload) -> list[str]:
+    try:
+        strategy = parse_strategy_payload(strategy_payload)
+        results_df = strategy_to_results_df(strategy)
+    except Exception:
+        return []
+
+    ordered: list[str] = []
+    for expr in collect_strategy_expression_strings(results_df, strategy):
+        for match in re.findall(r"\(([^()]*)\)", str(expr)):
+            parts = match.split("_")
+            if len(parts) >= 2 and parts[0] in intervals:
+                interval_asset = f"{parts[0]}_{parts[1]}"
+                if interval_asset not in ordered:
+                    ordered.append(interval_asset)
+    return ordered
+
+
+def resolve_execution_price_col(
+    all_data_df: pd.DataFrame,
+    strategy_payload=None,
+    price_col: str | None = None,
+) -> str:
+    """
+    Resolve the close column used for fills, PnL, SL/TP, and margin.
+
+    Priority:
+    1. Explicit function argument.
+    2. Strategy-level execution_price_col / price_col / market.close_col.
+    3. Current module PRICE_COL if it exists in the dataframe (keeps live-engine overrides working).
+    4. First close column implied by the strategy's interval/asset fields.
+    5. Only available close column, or first close column as a final fallback.
+    """
+    candidates: list[str | None] = [_normalize_price_col_candidate(price_col)]
+
+    strategy = parse_strategy_payload(strategy_payload) if strategy_payload is not None else {}
+    if isinstance(strategy, dict):
+        candidates.extend(
+            [
+                _normalize_price_col_candidate(strategy.get("execution_price_col")),
+                _normalize_price_col_candidate(strategy.get("price_col")),
+            ]
+        )
+        market = strategy.get("market")
+        if isinstance(market, dict):
+            candidates.extend(
+                [
+                    _normalize_price_col_candidate(market.get("close_col")),
+                    _normalize_price_col_candidate(market.get("price_col")),
+                ]
+            )
+
+    configured_price_col = _normalize_price_col_candidate(globals().get("PRICE_COL"))
+    if configured_price_col and configured_price_col != DEFAULT_PRICE_COL:
+        candidates.append(configured_price_col)
+
+    for candidate in candidates:
+        if candidate and candidate in all_data_df.columns:
+            return candidate
+
+    for interval_asset in _ordered_strategy_interval_assets(strategy_payload):
+        candidate = f"{interval_asset}_close"
+        if candidate in all_data_df.columns:
+            return candidate
+        kalman_candidate = f"{interval_asset}_close_kalman"
+        if kalman_candidate in all_data_df.columns:
+            return kalman_candidate
+
+    if configured_price_col and configured_price_col in all_data_df.columns:
+        return configured_price_col
+
+    close_candidates = [col for col in all_data_df.columns if str(col).endswith("_close")]
+    if len(close_candidates) == 1:
+        return close_candidates[0]
+    if close_candidates:
+        return close_candidates[0]
+
+    kalman_close_candidates = [col for col in all_data_df.columns if str(col).endswith("_close_kalman")]
+    if kalman_close_candidates:
+        return kalman_close_candidates[0]
+
+    raise KeyError(
+        "Could not resolve an execution price column. "
+        "Reference a market close field in the strategy, or set strategy.execution_price_col."
+    )
+
+
 def _derive_price_col(base_col: str, field: str) -> str | None:
     if base_col.endswith("_close"):
         return f"{base_col[:-len('_close')]}_{field}"
@@ -2390,10 +2494,16 @@ def _derive_price_col(base_col: str, field: str) -> str | None:
     return None
 
 
-def compute_sl_dist_long(df: pd.DataFrame, i: int, entry_price: float) -> float:
-    low_col = _derive_price_col(PRICE_COL, "low")
-    high_col = _derive_price_col(PRICE_COL, "high")
-    close_col = _derive_price_col(PRICE_COL, "close") or PRICE_COL
+def compute_sl_dist_long(
+    df: pd.DataFrame,
+    i: int,
+    entry_price: float,
+    price_col: str | None = None,
+) -> float:
+    resolved_price_col = price_col or resolve_execution_price_col(df)
+    low_col = _derive_price_col(resolved_price_col, "low")
+    high_col = _derive_price_col(resolved_price_col, "high")
+    close_col = _derive_price_col(resolved_price_col, "close") or resolved_price_col
 
     dist_candidates = []
 
@@ -2457,6 +2567,7 @@ def run_backtest(
     all_data_df: pd.DataFrame,
     strategy_payload=None,
     *,
+    price_col: str | None = None,
     close_open_trades_at_end: bool = True,
     return_state: bool = False,
 ):
@@ -2468,7 +2579,13 @@ def run_backtest(
     use_legacy_active_scalein = ACTIVE_SCALEIN_ENABLE and not has_runtime_buy
 
     df = all_data_df.copy()
-    for c in [PRICE_COL, "entry_allowed", "pause_allowed", "exit_allowed"]:
+    resolved_price_col = resolve_execution_price_col(
+        df,
+        strategy_payload=strategy,
+        price_col=price_col,
+    )
+
+    for c in [resolved_price_col, "entry_allowed", "pause_allowed", "exit_allowed"]:
         if c not in df.columns:
             raise KeyError(f"Missing required column: {c}")
 
@@ -2484,7 +2601,7 @@ def run_backtest(
             "require a DatetimeIndex."
         )
 
-    price = df[PRICE_COL].to_numpy(dtype=float)
+    price = df[resolved_price_col].to_numpy(dtype=float)
     entry_allowed = df["entry_allowed"].to_numpy(dtype=bool)
     pause_allowed = df["pause_allowed"].to_numpy(dtype=bool)
     exit_allowed = df["exit_allowed"].to_numpy(dtype=bool)
@@ -2587,6 +2704,7 @@ def run_backtest(
             "setup_entry_i": int(setup_entry_i) if setup_entry_i is not None else -1,
             "setup_trade_count": int(setup_trade_count),
             "halted": bool(halted),
+            "price_col": resolved_price_col,
             "open_trades": open_trade_snapshots,
         }
 
@@ -2640,7 +2758,7 @@ def run_backtest(
         if risk_management["has_stop_loss_override"]:
             sl_dist = entry_px * (float(risk_management["stop_loss_pct"]) / 100.0)
         else:
-            sl_dist = compute_sl_dist_long(df, i, entry_px)
+            sl_dist = compute_sl_dist_long(df, i, entry_px, resolved_price_col)
         if not np.isfinite(sl_dist) or sl_dist <= 0:
             return False
 
@@ -2676,7 +2794,15 @@ def run_backtest(
         notional = qty * entry_px * CONTRACT_MULTIPLIER
         required_margin = abs(notional) / float(LEVERAGE)
         if required_margin > free_margin * float(SAFETY_FACTOR):
-            return False
+            max_notional = max(0.0, free_margin * float(SAFETY_FACTOR) * float(LEVERAGE))
+            max_qty = max_notional / (entry_px * CONTRACT_MULTIPLIER)
+            if not np.isfinite(max_qty) or max_qty <= 0:
+                return False
+            qty = min(qty, max_qty)
+            if not np.isfinite(qty) or qty <= 0:
+                return False
+            notional = qty * entry_px * CONTRACT_MULTIPLIER
+            required_margin = abs(notional) / float(LEVERAGE)
 
         fee_entry = fee_from_notional(notional)
         if cash - fee_entry < 0:

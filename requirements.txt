@@ -1,0 +1,10 @@
+streamlit
+streamlit-ace
+streamlit-sortables
+pandas
+numpy
+plotly
+yfinance
+openai
+requests
+websockets

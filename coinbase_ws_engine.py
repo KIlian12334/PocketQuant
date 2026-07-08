@@ -732,12 +732,14 @@ class CoinbaseMultiStrategyManager:
                 "source_label": str(source_label).strip() or "Strategy",
                 "portfolio_name": str(portfolio_name).strip(),
                 "library_id": str(library_id).strip(),
+                "strategy_payload": copy.deepcopy(strategy_payload),
                 "strategy_id": strategy_id,
                 "product_id": str(product_id).strip().upper(),
                 "interval": str(interval).strip(),
                 "candle_limit": int(candle_limit),
                 "order_book_depth": int(order_book_depth),
                 "deployed_at": created_at,
+                "active": True,
             }
             engine = record["engine"]
 
@@ -751,6 +753,34 @@ class CoinbaseMultiStrategyManager:
         return resolved_deployment_id
 
     def stop(self, deployment_id: str):
+        record = None
+        with self._lock:
+            record = self._deployments.pop(str(deployment_id), None)
+        if record is not None:
+            record["engine"].stop()
+
+    def set_active(self, deployment_id: str, active: bool):
+        deployment_key = str(deployment_id)
+        with self._lock:
+            record = self._deployments.get(deployment_key)
+            if record is None:
+                return
+            record["meta"]["active"] = bool(active)
+            meta = copy.deepcopy(record["meta"])
+            engine = record["engine"]
+
+        if active:
+            engine.start_or_update(
+                meta["strategy_payload"],
+                meta["product_id"],
+                meta["interval"],
+                candle_limit=int(meta["candle_limit"]),
+                order_book_depth=int(meta["order_book_depth"]),
+            )
+        else:
+            engine.stop()
+
+    def remove(self, deployment_id: str):
         record = None
         with self._lock:
             record = self._deployments.pop(str(deployment_id), None)
