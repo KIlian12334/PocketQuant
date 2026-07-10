@@ -188,6 +188,7 @@ A strategy may optionally include a top-level risk_management block:
 "risk_management": {
   "stop_loss_pct": 3,
   "take_profit_pct": 6,
+  "max_drawdown_pct": 10,
   "max_daily_loss_pct": 4,
   "max_weekly_loss_pct": 8,
   "max_monthly_loss_pct": 12,
@@ -201,6 +202,7 @@ A strategy may optionally include a top-level risk_management block:
 Meaning:
 - stop_loss_pct: stop loss distance in percent from entry price.
 - take_profit_pct: fixed take profit distance in percent from entry price.
+- max_drawdown_pct: halt forever and close open trades if equity falls this percent from peak.
 - max_daily_loss_pct: maximum allowed loss from the start of the current day in percent.
 - max_weekly_loss_pct: maximum allowed loss from the start of the current week in percent.
 - max_monthly_loss_pct: maximum allowed loss from the start of the current month in percent.
@@ -213,6 +215,7 @@ Rules:
 - if the user asks for trailing tp without a lock-in level, default lock_in_pct to 0.
 - if the user asks for a fixed tp like "take profit at 6%", use take_profit_pct: 6.
 - if the user asks for "sl at 3%" use stop_loss_pct: 3.
+- if the user asks for "max drawdown 10%" use max_drawdown_pct: 10.
 - if the user asks for "max daily loss 4%" use max_daily_loss_pct: 4.
 - if the user asks for "max weekly loss 8%" use max_weekly_loss_pct: 8.
 - if the user asks for "max monthly loss 12%" use max_monthly_loss_pct: 12.
@@ -2270,6 +2273,7 @@ def normalize_strategy_risk_management(strategy: dict | None) -> dict:
     normalized = {
         "stop_loss_pct": None,
         "take_profit_pct": None,
+        "max_drawdown_pct": None,
         "max_daily_loss_pct": None,
         "max_weekly_loss_pct": None,
         "max_monthly_loss_pct": None,
@@ -2308,6 +2312,13 @@ def normalize_strategy_risk_management(strategy: dict | None) -> dict:
             "risk_management.take_profit_pct",
         )
         normalized["has_take_profit_override"] = normalized["take_profit_pct"] is not None
+
+    max_drawdown_raw = _get_pct_with_aliases("max_drawdown_pct", "max_drawdown")
+    if max_drawdown_raw is not None:
+        normalized["max_drawdown_pct"] = _coerce_pct_value(
+            max_drawdown_raw,
+            "risk_management.max_drawdown_pct",
+        )
 
     daily_limit_raw = _get_pct_with_aliases("max_daily_loss_pct", "max_daily_loss")
     if daily_limit_raw is not None:
@@ -2600,6 +2611,11 @@ def run_backtest(
             "risk_management.max_daily_loss_pct / max_weekly_loss_pct / max_monthly_loss_pct "
             "require a DatetimeIndex."
         )
+    max_drawdown_pct = (
+        float(risk_management["max_drawdown_pct"])
+        if risk_management["max_drawdown_pct"] is not None
+        else float(MAX_DRAWDOWN_PCT)
+    )
 
     price = df[resolved_price_col].to_numpy(dtype=float)
     entry_allowed = df["entry_allowed"].to_numpy(dtype=bool)
@@ -2943,8 +2959,8 @@ def run_backtest(
             "rt_setup_entry_index": int(setup_entry_i) if setup_entry_i is not None else -1,
         }
 
-        if (not halted) and (dd_pct > float(MAX_DRAWDOWN_PCT)):
-            close_all(i, reason="FORCED_MAX_DD")
+        if (not halted) and (dd_pct >= max_drawdown_pct):
+            close_all(i, reason="FORCED_MAX_DRAWDOWN")
             halted = True
             continue
 

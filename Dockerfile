@@ -14,6 +14,7 @@ COPY coinbase_live.py .
 COPY coinbase_ws_engine.py .
 COPY dsl_editor_assistant.py .
 COPY frontend.py .
+COPY assets ./assets
 
 EXPOSE 8080
 

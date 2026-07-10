@@ -29,6 +29,7 @@ DEFAULT_PROMPT = (
 )
 ACCESS_GATE_ENABLED = True
 DEFAULT_BETA_ACCESS_CODE = "betatest731"
+AI_ICON_PATH = Path(__file__).resolve().parent / "assets" / "ai-icon.png"
 
 STRATEGY_TEMPLATES = {
     "RSI Recovery": {
@@ -503,6 +504,10 @@ def clear_strategy_iteration_memory():
     st.session_state.strategy_iteration_memory = []
 
 
+def ai_chat_avatar():
+    return str(AI_ICON_PATH) if AI_ICON_PATH.exists() else None
+
+
 def _nl_chats() -> list[dict]:
     chats = st.session_state.get("nl_chats", [])
     return chats if isinstance(chats, list) else []
@@ -556,7 +561,12 @@ def create_nl_chat():
     st.rerun()
 
 
-def append_nl_chat_message(role: str, content: str, strategy_payload: dict | None = None):
+def append_nl_chat_message(
+    role: str,
+    content: str,
+    strategy_payload: dict | None = None,
+    backtest_state: dict | None = None,
+):
     chat = _active_nl_chat()
     message = {
         "role": str(role),
@@ -565,6 +575,8 @@ def append_nl_chat_message(role: str, content: str, strategy_payload: dict | Non
     }
     if isinstance(strategy_payload, dict):
         message["strategy_json"] = copy.deepcopy(strategy_payload)
+    if isinstance(backtest_state, dict):
+        message["backtest_state"] = copy.deepcopy(backtest_state)
     chat.setdefault("messages", []).append(message)
     if role == "user" and (chat.get("title") == "New strategy chat" or not chat.get("title")):
         title = str(content or "").strip().replace("\n", " ")
@@ -2452,7 +2464,8 @@ def render_dsl_copilot(current_code: str):
 
         for idx, message in enumerate(st.session_state.dsl_copilot_messages):
             role = "assistant" if message["role"] == "assistant" else "user"
-            with st.chat_message(role):
+            avatar = ai_chat_avatar() if role == "assistant" else None
+            with st.chat_message(role, avatar=avatar):
                 st.markdown(message["content"])
                 change_summary = str(message.get("change_summary", "")).strip()
                 if change_summary:
@@ -2617,14 +2630,16 @@ def render_natural_language_chat_workspace():
 
     messages = chat.get("messages", [])
     if not messages:
-        with st.chat_message("assistant"):
+        with st.chat_message("assistant", avatar=ai_chat_avatar()):
             st.markdown(
                 "Describe a trading idea. I will compile it into strategy JSON, run the backtest, and show the result."
             )
 
+    has_message_backtests = False
     for message in messages:
         role = "assistant" if message.get("role") == "assistant" else "user"
-        with st.chat_message(role):
+        avatar = ai_chat_avatar() if role == "assistant" else None
+        with st.chat_message(role, avatar=avatar):
             content = str(message.get("content", "")).strip()
             if content:
                 st.markdown(content)
@@ -2632,9 +2647,13 @@ def render_natural_language_chat_workspace():
             if isinstance(strategy_json, dict):
                 with st.expander("Strategy DSL", expanded=False):
                     st.code(pretty_json(strategy_json), language="json")
+            message_backtest_state = message.get("backtest_state")
+            if isinstance(message_backtest_state, dict):
+                has_message_backtests = True
+                render_backtest_results(message_backtest_state, chat_mode=True)
 
     chat_backtest_state = chat.get("last_backtest_state")
-    if chat_backtest_state is not None:
+    if chat_backtest_state is not None and not has_message_backtests:
         render_backtest_results(chat_backtest_state, chat_mode=True)
 
     with st.container(key="nl_chat_settings_button"):
@@ -3636,18 +3655,6 @@ if action is not None:
             variant_results,
             best_variant["variant_index"],
         )
-        if effective_input_mode == "Natural Language":
-            best_metrics = best_variant["metrics"]
-            assistant_text = (
-                f"Backtest complete. Return {float(best_metrics['total_return_pct']):.2f}%, "
-                f"drawdown {float(best_metrics['max_drawdown_pct']):.2f}%, "
-                f"trades {int(best_metrics['total_trades'])}."
-            )
-            append_nl_chat_message(
-                "assistant",
-                assistant_text,
-                strategy_payload=best_variant["strategy"],
-            )
         remember_strategy_iteration(
             action=action,
             base_prompt=st.session_state.user_prompt_text if effective_input_mode == "Natural Language" else "Strategy JSON",
@@ -3669,7 +3676,20 @@ if action is not None:
             variant_results=variant_results,
         )
         if effective_input_mode == "Natural Language":
-            _active_nl_chat()["last_backtest_state"] = copy.deepcopy(st.session_state.last_backtest_state)
+            best_metrics = best_variant["metrics"]
+            assistant_text = (
+                f"Backtest complete. Return {float(best_metrics['total_return_pct']):.2f}%, "
+                f"drawdown {float(best_metrics['max_drawdown_pct']):.2f}%, "
+                f"trades {int(best_metrics['total_trades'])}."
+            )
+            backtest_state_copy = copy.deepcopy(st.session_state.last_backtest_state)
+            append_nl_chat_message(
+                "assistant",
+                assistant_text,
+                strategy_payload=best_variant["strategy"],
+                backtest_state=backtest_state_copy,
+            )
+            _active_nl_chat()["last_backtest_state"] = backtest_state_copy
         sync_strategy_library_from_backtest_state(st.session_state.last_backtest_state)
         if effective_input_mode == "Natural Language":
             st.rerun()
