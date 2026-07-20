@@ -109,7 +109,7 @@ FIELD DSL RULES
 - Supported reducers and transforms: .std .mean .max .min .change .pct_change .abs
 - Supported shift forms:
   - _n-z-ago
-  - _all
+  - _all, meaning all previous rows only
 - Range shifts like _1-10-ago require a reducer unless n == z
 
 VALID ACTION CLAUSE EXAMPLES
@@ -261,6 +261,7 @@ def request_dsl_editor_assistant(
     conversation: list[dict],
     model_name: str | None = None,
     reasoning_effort: str | None = None,
+    advanced_features: bool = False,
 ) -> dict:
     api_key = load_openai_api_key()
     if not api_key:
@@ -274,6 +275,10 @@ def request_dsl_editor_assistant(
     )
 
     user_message = _build_editor_request_message(current_code=current_code, conversation=conversation)
+    selected_system_prompt = DSL_EDITOR_ASSISTANT_SYSTEM_PROMPT
+    if advanced_features:
+        from feature_system_prompt import FEATURE_LANGUAGE_GUIDE
+        selected_system_prompt = f"{selected_system_prompt.rstrip()}\n{FEATURE_LANGUAGE_GUIDE}"
 
     try:
         from openai import OpenAI
@@ -284,13 +289,14 @@ def request_dsl_editor_assistant(
             model_name=resolved_model,
             reasoning_effort=resolved_reasoning_effort,
             max_completion_tokens=resolved_max_completion_tokens,
+            system_prompt_text=selected_system_prompt,
         )
 
     client = OpenAI(api_key=api_key)
     response = client.chat.completions.create(
         model=resolved_model,
         messages=[
-            {"role": "system", "content": DSL_EDITOR_ASSISTANT_SYSTEM_PROMPT},
+            {"role": "system", "content": selected_system_prompt},
             {"role": "user", "content": user_message},
         ],
         temperature=TEMPERATURE,
@@ -317,6 +323,7 @@ def request_dsl_editor_assistant_via_http(
     model_name: str,
     reasoning_effort: str,
     max_completion_tokens: int,
+    system_prompt_text: str = DSL_EDITOR_ASSISTANT_SYSTEM_PROMPT,
 ) -> dict:
     import urllib.error
     import urllib.request
@@ -324,7 +331,7 @@ def request_dsl_editor_assistant_via_http(
     payload = {
         "model": model_name,
         "messages": [
-            {"role": "system", "content": DSL_EDITOR_ASSISTANT_SYSTEM_PROMPT},
+            {"role": "system", "content": system_prompt_text},
             {"role": "user", "content": user_message},
         ],
         "temperature": TEMPERATURE,

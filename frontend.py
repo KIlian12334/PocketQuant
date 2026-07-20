@@ -21,15 +21,21 @@ from streamlit_sortables import sort_items
 import coinbase_live
 import coinbase_ws_engine
 import dsl_editor_assistant
+from education_curriculum import (
+    EDUCATION_CHAPTERS as STRUCTURED_EDUCATION_CHAPTERS,
+    REFERENCE_ENTRIES as EDUCATION_REFERENCE_ENTRIES,
+)
 
 
 DEFAULT_PROMPT = (
     "go long once when rsi goes to normal coming from underbought "
     "use stop loss at 4 percent and a trailing take profit activating at 2 percent"
 )
-ACCESS_GATE_ENABLED = True
+ACCESS_GATE_ENABLED = False
 DEFAULT_BETA_ACCESS_CODE = "betatest731"
 AI_ICON_PATH = Path(__file__).resolve().parent / "assets" / "ai-icon.png"
+USER_ICON_PATH = Path(__file__).resolve().parent / "assets" / "user-icon.png"
+CODE_ICON_PATH = Path(__file__).resolve().parent / "assets" / "code-icon.png"
 
 STRATEGY_TEMPLATES = {
     "RSI Recovery": {
@@ -261,48 +267,90 @@ st.title("PocketQuant Backtesting Terminal")
 st.markdown(
     """
     <style>
+    :root {
+        --pq-ink: #0f172a;
+        --pq-muted: #6b6b6b;
+        --pq-line: #dedede;
+        --pq-surface: #ffffff;
+        --pq-surface-soft: #f7f7f7;
+        --pq-accent: #111111;
+        --pq-accent-hover: #000000;
+        --pq-radius: 14px;
+        --pq-shadow: 0 1px 2px rgba(15, 23, 42, 0.04), 0 8px 24px rgba(15, 23, 42, 0.045);
+    }
+    html, body, [class*="css"] {
+        font-family: Inter, ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+        color: var(--pq-ink);
+    }
     .stApp {
-        background:
-            radial-gradient(circle at top left, rgba(217, 230, 255, 0.55), transparent 32%),
-            radial-gradient(circle at top right, rgba(255, 232, 214, 0.45), transparent 28%),
-            linear-gradient(180deg, #f4f0e8 0%, #eef3f7 48%, #f8fbfd 100%);
+        background: #f6f6f6;
+    }
+    [data-testid="stHeader"] {
+        background: rgba(246, 246, 246, 0.9);
+        backdrop-filter: blur(12px);
+        border-bottom: 1px solid rgba(226, 232, 240, 0.75);
+    }
+    [data-testid="stAppViewContainer"] > .main .block-container {
+        max-width: 1440px;
+        padding-top: 4.75rem;
+        padding-bottom: 4rem;
+    }
+    h1, h2, h3 {
+        color: var(--pq-ink);
+        letter-spacing: -0.025em;
+    }
+    h1 {
+        font-size: clamp(1.75rem, 3vw, 2.35rem) !important;
+        font-weight: 760 !important;
+        line-height: 1.12 !important;
+    }
+    h2, h3 {
+        font-weight: 700 !important;
+    }
+    p, label, .stCaption {
+        color: var(--pq-muted);
     }
     .pq-shell {
-        border: 1px solid rgba(36, 61, 85, 0.12);
-        border-radius: 22px;
+        border: 1px solid var(--pq-line);
+        border-radius: var(--pq-radius);
         padding: 1rem 1.1rem;
-        background: rgba(255, 255, 255, 0.78);
-        backdrop-filter: blur(6px);
-        box-shadow: 0 14px 35px rgba(34, 48, 64, 0.08);
+        background: var(--pq-surface);
+        box-shadow: var(--pq-shadow);
         margin-bottom: 1rem;
     }
     .pq-section-title {
-        font-size: 1.25rem;
-        font-weight: 700;
-        letter-spacing: 0.02em;
-        color: #243d55;
+        font-size: 1.18rem;
+        font-weight: 750;
+        letter-spacing: -0.015em;
+        color: var(--pq-ink);
         margin-bottom: 0.2rem;
     }
     .pq-section-subtitle {
-        color: #5d6e7f;
+        color: var(--pq-muted);
         margin-bottom: 0.5rem;
     }
     .pq-card {
-        border: 1px solid rgba(36, 61, 85, 0.12);
-        border-radius: 18px;
-        background: rgba(255, 255, 255, 0.92);
+        border: 1px solid var(--pq-line);
+        border-radius: var(--pq-radius);
+        background: var(--pq-surface);
         padding: 0.85rem 0.95rem;
-        box-shadow: 0 8px 22px rgba(34, 48, 64, 0.05);
+        box-shadow: var(--pq-shadow);
         margin-bottom: 0.65rem;
+        transition: border-color 150ms ease, box-shadow 150ms ease, transform 150ms ease;
+    }
+    .pq-card:hover {
+        border-color: #cbd5e1;
+        box-shadow: 0 10px 28px rgba(15, 23, 42, 0.08);
+        transform: translateY(-1px);
     }
     .pq-card-title {
         font-size: 1rem;
         font-weight: 700;
-        color: #223040;
+        color: var(--pq-ink);
         margin-bottom: 0.15rem;
     }
     .pq-card-copy {
-        color: #526170;
+        color: var(--pq-muted);
         font-size: 0.92rem;
         margin-bottom: 0.25rem;
     }
@@ -317,50 +365,243 @@ st.markdown(
         align-items: center;
         padding: 0.18rem 0.55rem;
         border-radius: 999px;
-        background: #edf3f8;
-        color: #29445b;
+        background: #f1f1f1;
+        color: #222222;
         font-size: 0.78rem;
         font-weight: 600;
+    }
+    [data-testid="stVerticalBlockBorderWrapper"] {
+        border-color: var(--pq-line) !important;
+        border-radius: var(--pq-radius) !important;
+        background: rgba(255, 255, 255, 0.96);
+        box-shadow: var(--pq-shadow);
+    }
+    [data-testid="stMetric"] {
+        background: var(--pq-surface-soft);
+        border: 1px solid #edf2f7;
+        border-radius: 12px;
+        padding: 0.8rem 0.9rem;
+    }
+    [data-testid="stMetricLabel"] {
+        color: var(--pq-muted);
+        font-size: 0.75rem;
+        font-weight: 650;
+        letter-spacing: 0.035em;
+        text-transform: uppercase;
+    }
+    [data-testid="stMetricValue"] {
+        color: var(--pq-ink);
+        font-weight: 720;
+        letter-spacing: -0.035em;
+    }
+    .stButton > button,
+    .stDownloadButton > button {
+        min-height: 2.35rem;
+        border: 1px solid #d4d4d4;
+        border-radius: 10px;
+        background: #eeeeee;
+        color: #111111;
+        font-weight: 650;
+        box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+        transition: all 140ms ease;
+    }
+    .stButton > button:hover,
+    .stDownloadButton > button:hover {
+        border-color: #b8b8b8;
+        background: #e4e4e4;
+        color: #000000;
+        box-shadow: 0 2px 6px rgba(0, 0, 0, 0.07);
+    }
+    .stButton > button[kind="primary"] {
+        border-color: #c8c8c8;
+        background: #e8e8e8;
+        color: #111111;
+        box-shadow: 0 1px 3px rgba(0, 0, 0, 0.07);
+    }
+    .stButton > button[kind="primary"]:hover {
+        border-color: #a9a9a9;
+        background: #dddddd;
+        color: #000000;
+    }
+    .stButton > button p,
+    .stDownloadButton > button p {
+        color: inherit !important;
+        font-weight: inherit;
+    }
+    [class*="st-key-edu_nav_"] {
+        margin-bottom: -0.3rem;
+    }
+    [class*="st-key-edu_nav_"] .stButton > button {
+        min-height: 2rem;
+        justify-content: flex-start;
+        padding: 0.3rem 0.55rem;
+        border: 0;
+        border-radius: 6px;
+        background: transparent;
+        box-shadow: none;
+        color: #333333;
+    }
+    [class*="st-key-edu_nav_"] .stButton > button:hover {
+        border: 0;
+        background: #eeeeee;
+        box-shadow: none;
+    }
+    [class*="st-key-edu_nav_"] .stButton > button[kind="primary"] {
+        border-left: 3px solid #111111;
+        border-radius: 3px 6px 6px 3px;
+        background: #e8e8e8;
+        color: #000000;
+        box-shadow: none;
+    }
+    [class*="st-key-edu_nav_"] .stButton > button p {
+        width: 100%;
+        overflow: hidden;
+        text-align: left;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        font-size: 0.84rem;
+        font-weight: 520;
+    }
+    [data-testid="stTextInput"] input,
+    [data-testid="stTextArea"] textarea,
+    [data-baseweb="select"] > div {
+        border-color: #cbd5e1 !important;
+        border-radius: 10px !important;
+        background: #ffffff !important;
+        box-shadow: none !important;
+    }
+    [data-testid="stTextInput"] input:focus,
+    [data-testid="stTextArea"] textarea:focus {
+        border-color: var(--pq-accent) !important;
+        box-shadow: 0 0 0 3px rgba(0, 0, 0, 0.08) !important;
+    }
+    [data-testid="stExpander"] {
+        border: 1px solid var(--pq-line);
+        border-radius: 12px;
+        background: rgba(255, 255, 255, 0.82);
+        overflow: hidden;
+    }
+    [data-testid="stExpander"] summary {
+        font-weight: 650;
+        color: #334155;
+    }
+    .stTabs [data-baseweb="tab-list"] {
+        gap: 0.3rem;
+        padding: 0.25rem;
+        border-radius: 12px;
+        background: #eef2f6;
+    }
+    .stTabs [data-baseweb="tab"] {
+        height: 2.35rem;
+        padding: 0 0.9rem;
+        border-radius: 9px;
+        color: var(--pq-muted);
+        font-weight: 650;
+    }
+    .stTabs [aria-selected="true"] {
+        background: #ffffff;
+        color: var(--pq-ink);
+        box-shadow: 0 1px 3px rgba(15, 23, 42, 0.10);
+    }
+    [data-testid="stDialog"] > div {
+        border-radius: 18px;
+        border: 1px solid var(--pq-line);
+        box-shadow: 0 24px 70px rgba(15, 23, 42, 0.18);
+    }
+    [data-testid="stDataFrame"],
+    [data-testid="stPlotlyChart"] {
+        border-radius: 10px;
+        overflow: hidden;
+    }
+    [data-testid="stAlert"] {
+        border-radius: 12px;
+        border-width: 1px;
+    }
+    code, pre {
+        border-radius: 10px !important;
     }
     .pq-lab-grid {
         display: grid;
         gap: 0.8rem;
     }
-    .st-key-nl_chat_settings_button {
+    .st-key-workspace_mode_switch_shell {
         position: fixed;
-        left: max(0.75rem, calc(21rem - 2.85rem));
-        bottom: 3.5rem;
-        z-index: 1001;
-        width: 2.75rem;
-    }
-    .st-key-nl_chat_settings_button button {
-        width: 2.75rem;
-        min-width: 2.75rem;
-        height: 2.75rem;
-        min-height: 2.75rem;
+        top: 0.55rem;
+        left: 50%;
+        z-index: 1000001;
+        width: min(38rem, calc(100vw - 8rem));
+        max-width: 38rem;
+        padding: 0.35rem 0.45rem;
+        margin: 0;
+        border: 1px solid var(--pq-line);
         border-radius: 999px;
-        padding: 0;
-        font-size: 1.25rem;
-        line-height: 1;
+        background: rgba(255, 255, 255, 0.94);
+        backdrop-filter: blur(10px);
+        box-shadow: 0 8px 24px rgba(15, 23, 42, 0.08);
+        transform: translateX(-50%);
     }
-    .st-key-nl_chat_settings_panel {
-        margin-bottom: 0.65rem;
-        padding: 0.75rem 0.85rem;
-        border: 1px solid rgba(36, 61, 85, 0.12);
-        border-radius: 14px;
-        background: rgba(248, 251, 253, 0.98);
+    .st-key-workspace_mode_switch_shell [data-testid="stSegmentedControl"] {
+        margin: 0;
     }
-    .st-key-nl_chat_settings_panel [data-testid="stHorizontalBlock"] {
-        display: flex !important;
-        grid-template-columns: none !important;
+    .st-key-nl_chat_model_bar {
+        position: fixed;
+        top: 4.15rem;
+        left: 50%;
+        z-index: 1000000;
+        width: min(14rem, calc(100vw - 2rem));
+        margin: 0;
+        padding: 0.2rem 0;
+        background: transparent;
+        transform: translateX(-50%);
+        pointer-events: none;
     }
-    .st-key-nl_chat_settings_panel [data-testid="column"] {
-        flex: 1 1 0 !important;
+    .st-key-nl_chat_model_bar [data-testid="stPopover"] {
+        pointer-events: auto;
+    }
+    .st-key-nl_chat_model_bar [data-testid="stPopover"] > button {
+        min-height: 2.2rem;
+        border: 1px solid #d4d4d4;
+        border-radius: 999px;
+        background: rgba(238, 238, 238, 0.96);
+        color: #111111;
+        box-shadow: 0 2px 8px rgba(0, 0, 0, 0.07);
+    }
+    [class*="st-key-nl_chat_history_"] {
+        max-height: calc(100vh - 8.75rem);
+        min-height: 24rem;
+        margin-top: -0.2rem;
+        padding: 2.55rem 0.35rem 0.35rem 0;
+        overscroll-behavior: contain;
+        scrollbar-gutter: stable;
+    }
+    [class*="st-key-nl_chat_history_"]::-webkit-scrollbar {
+        width: 8px;
+    }
+    [class*="st-key-nl_chat_history_"]::-webkit-scrollbar-thumb {
+        border: 2px solid transparent;
+        border-radius: 999px;
+        background: #c8c8c8;
+        background-clip: padding-box;
     }
     @media (max-width: 900px) {
-        .st-key-nl_chat_settings_button {
-            left: 0;
-            bottom: 3.35rem;
+        [data-testid="stAppViewContainer"] > .main .block-container {
+            padding-left: 1rem;
+            padding-right: 1rem;
+            padding-top: 4.5rem;
+        }
+        .st-key-workspace_mode_switch_shell {
+            top: 0.45rem;
+            width: calc(100vw - 1rem);
+            max-width: none;
+        }
+        .st-key-nl_chat_model_bar {
+            top: 4rem;
+            width: min(13rem, calc(100vw - 1rem));
+        }
+        [class*="st-key-nl_chat_history_"] {
+            min-height: 18rem;
+            max-height: calc(100vh - 8.25rem);
+            padding-top: 2.4rem;
         }
     }
     [data-stale="true"],
@@ -471,10 +712,12 @@ def ensure_editor_state():
         st.session_state.active_nl_chat_id = chats[0]["id"] if chats else ""
     if "pending_nl_chat_message" not in st.session_state:
         st.session_state.pending_nl_chat_message = ""
-    if "nl_chat_settings_open" not in st.session_state:
-        st.session_state.nl_chat_settings_open = False
     if "workspace_mode" not in st.session_state:
         st.session_state.workspace_mode = "DSL Coding"
+    if "education_completed_ids" not in st.session_state:
+        st.session_state.education_completed_ids = []
+    if "education_chapter_id" not in st.session_state:
+        st.session_state.education_chapter_id = "welcome_trader"
 
 
 def load_template_into_state(template_name: str):
@@ -508,6 +751,10 @@ def ai_chat_avatar():
     return str(AI_ICON_PATH) if AI_ICON_PATH.exists() else None
 
 
+def user_chat_avatar():
+    return str(USER_ICON_PATH) if USER_ICON_PATH.exists() else None
+
+
 def _nl_chats() -> list[dict]:
     chats = st.session_state.get("nl_chats", [])
     return chats if isinstance(chats, list) else []
@@ -518,9 +765,11 @@ def _active_nl_chat() -> dict:
     active_id = st.session_state.get("active_nl_chat_id", "")
     for chat in chats:
         if chat.get("id") == active_id:
+            _repair_chat_turn_sequence(chat)
             return chat
     if chats:
         st.session_state.active_nl_chat_id = chats[0].get("id", "")
+        _repair_chat_turn_sequence(chats[0])
         return chats[0]
     chat_id = f"chat_{int(time.time() * 1000)}"
     chat = {
@@ -532,6 +781,36 @@ def _active_nl_chat() -> dict:
     st.session_state.nl_chats = [chat]
     st.session_state.active_nl_chat_id = chat_id
     return chat
+
+
+def _repair_chat_turn_sequence(chat: dict):
+    """Backfill a neutral assistant turn where an older failed run stored no response."""
+    messages = chat.get("messages", [])
+    if not isinstance(messages, list) or len(messages) < 2:
+        return
+
+    repaired = []
+    changed = False
+    for message in messages:
+        role = str(message.get("role", "user"))
+        if role == "user" and repaired and repaired[-1].get("role") == "user":
+            repaired.append(
+                {
+                    "role": "assistant",
+                    "content": (
+                        "That attempt ended before a valid backtest response was created. "
+                        "The following message continued the correction."
+                    ),
+                    "created_at": message.get(
+                        "created_at",
+                        datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                    ),
+                }
+            )
+            changed = True
+        repaired.append(message)
+    if changed:
+        chat["messages"] = repaired
 
 
 def _nl_chat_has_content(chat: dict) -> bool:
@@ -581,6 +860,99 @@ def append_nl_chat_message(
     if role == "user" and (chat.get("title") == "New strategy chat" or not chat.get("title")):
         title = str(content or "").strip().replace("\n", " ")
         chat["title"] = title[:42] + ("..." if len(title) > 42 else "")
+
+
+def classify_strategy_failure(error) -> dict:
+    detail = str(error or "Unknown error").strip()
+    lowered = detail.lower()
+
+    categories = [
+        (
+            ("undefined class", "missing class boolean", "comparison ids are not class ids"),
+            "DSL class reference",
+            "An action references a class that is not defined by any comparison.",
+            "Use the values from `comparisons.class` in entry, pause, and exit clauses—not comparison IDs.",
+        ),
+        (
+            ("json", "expecting ',' delimiter", "unterminated string", "decode"),
+            "JSON syntax",
+            "The generated payload is not valid JSON.",
+            "Check commas, quotation marks, brackets, and ensure the response contains one complete JSON object.",
+        ),
+        (
+            ("no data fetched", "possibly delisted", "no timezone found", "no price data", "no data"),
+            "Asset or market data",
+            "The requested asset/interval could not be resolved to usable market data.",
+            "Check the ticker format and data-source support, for example `BTC-USD` for Yahoo or `BTC-USD` for Coinbase.",
+        ),
+        (
+            ("no interval/asset", "could not find a primary close", "execution_price_col", "missing ohlc"),
+            "Execution market",
+            "PocketQuant could not determine or load the market that should receive the trades.",
+            "Set `execution_price_col` explicitly and make sure it matches a referenced market field.",
+        ),
+        (
+            ("missing required column", "base column", "unsupported atomic token", "invalid atomic token", "field_a", "field_b"),
+            "DSL field syntax",
+            "A field or indicator expression does not compile to an available dataframe column.",
+            "Check `(interval_asset_field)` ordering, indicator lookbacks, suffixes, and supported reducers.",
+        ),
+        (
+            ("illegal action clause", "unsupported operator", "invalid shift", "shift range", "reducer"),
+            "DSL action syntax",
+            "An operator, historical range, reducer, or action clause is outside the DSL grammar.",
+            "Use supported operators and ensure every historical range collapses to one value.",
+        ),
+        (
+            ("risk_management", "stop_loss", "take_profit", "trailing", "drawdown"),
+            "Risk configuration",
+            "A risk-management value is missing, malformed, or outside its allowed range.",
+            "Use positive percentage numbers and the documented trailing-profit object.",
+        ),
+        (
+            ("openai", "api key", "rate limit", "timed out", "timeout", "connection"),
+            "Model or network",
+            "The model request or an external service failed before a valid strategy was produced.",
+            "Check credentials and connectivity, then retry. A timeout does not indicate a strategy error.",
+        ),
+    ]
+    for needles, category, summary, suggestion in categories:
+        if any(needle in lowered for needle in needles):
+            return {
+                "category": category,
+                "summary": summary,
+                "suggestion": suggestion,
+                "detail": detail,
+            }
+
+    return {
+        "category": "Backtest runtime",
+        "summary": "The strategy passed initial generation but failed during compilation or execution.",
+        "suggestion": "Open the technical detail, identify the failing stage, and simplify the strategy before retrying.",
+        "detail": detail,
+    }
+
+
+def build_strategy_failure_message(errors: list) -> str:
+    diagnostics = [classify_strategy_failure(error) for error in errors if str(error or "").strip()]
+    if not diagnostics:
+        diagnostics = [classify_strategy_failure("Unknown strategy failure.")]
+
+    lines = ["The strategy could not be backtested.", "", "Troubleshooting:"]
+    seen = set()
+    for diagnostic in diagnostics:
+        signature = (diagnostic["category"], diagnostic["detail"])
+        if signature in seen:
+            continue
+        seen.add(signature)
+        lines.extend(
+            [
+                f"- **{diagnostic['category']}** — {diagnostic['summary']}",
+                f"  - What to check: {diagnostic['suggestion']}",
+                f"  - Technical detail: `{diagnostic['detail']}`",
+            ]
+        )
+    return "\n".join(lines)
 
 
 def build_nl_chat_prompt(current_message: str) -> str:
@@ -703,19 +1075,46 @@ def request_strategy_variants(
     variant_count: int,
     model_name: str,
     reasoning_effort: str,
+    advanced_features: bool = False,
 ) -> list[dict]:
     normalized_variant_count = int(variant_count)
     if normalized_variant_count < 1:
         raise ValueError("Strategy variant count must be at least 1.")
 
     def request_one(index: int) -> dict:
-        strategy_payload = backtester.request_strategy_from_llm(
-            prompt_to_send,
-            backtester.system_prompt,
-            model_name=model_name,
-            reasoning_effort=reasoning_effort,
-        )
-        generated_strategy_json = backtester.parse_strategy_payload(strategy_payload)
+        request_prompt = prompt_to_send
+        strategy_payload = None
+        generated_strategy_json = None
+        selected_system_prompt = backtester.system_prompt
+        if advanced_features:
+            from feature_system_prompt import advanced_system_prompt
+            selected_system_prompt = advanced_system_prompt(selected_system_prompt)
+        for attempt in range(2):
+            strategy_payload = backtester.request_strategy_from_llm(
+                request_prompt,
+                selected_system_prompt,
+                model_name=model_name,
+                reasoning_effort=reasoning_effort,
+            )
+            generated_strategy_json = backtester.parse_strategy_payload(strategy_payload)
+            try:
+                generated_strategy_json = backtester.validate_strategy_contract(
+                    generated_strategy_json
+                )
+                break
+            except (TypeError, ValueError) as exc:
+                if attempt >= 1:
+                    raise
+                request_prompt = (
+                    f"{prompt_to_send}\n\n"
+                    "Your previous strategy JSON failed PocketQuant DSL validation.\n"
+                    f"Validation error: {exc}\n\n"
+                    "Return a corrected full JSON object. Preserve the user's intent, but ensure "
+                    "every class referenced by entry_if, pause_if, and exit_if is defined in "
+                    "comparisons.class. Do not confuse comparison IDs with class IDs.\n\n"
+                    "Invalid JSON:\n"
+                    f"{json.dumps(generated_strategy_json, ensure_ascii=False)}"
+                )
         return {
             "variant_index": index,
             "label": f"Strategy {index}",
@@ -1481,7 +1880,7 @@ def compute_prompt_robustness_score(variant_results: list[dict], winner_variant_
             "drawdown_consistency_pct": 0.0,
             "volatility_consistency_pct": 0.0,
             "per_variant_scores": {winner_variant_index: 100.0},
-            "summary": "Single-variant runs do not provide a robustness sample, so the confidence stays at 0.",
+            "summary": "A single-variant run does not provide a robustness sample, so the confidence stays at 0.",
         }
 
     winner_variant = next(
@@ -1493,7 +1892,7 @@ def compute_prompt_robustness_score(variant_results: list[dict], winner_variant_
         None,
     )
     if winner_variant is None:
-        raise ValueError("Winner variant metrics are missing.")
+        raise ValueError("Selected variant metrics are missing.")
 
     winner_metrics = winner_variant["metrics"]
     winner_return = float(winner_metrics["total_return_pct"])
@@ -1554,7 +1953,7 @@ def compute_prompt_robustness_score(variant_results: list[dict], winner_variant_
         "volatility_consistency_pct": volatility_consistency_pct,
         "per_variant_scores": per_variant_scores,
         "summary": (
-            "0 means the winner looks isolated versus the rest of the sample. "
+            "0 means the selected variant looks isolated versus the rest of the sample. "
             "100 means the tested variants delivered nearly identical return, drawdown, and volatility."
         ),
     }
@@ -1579,7 +1978,7 @@ def build_variant_summary_frame(
         rows.append(
             {
                 "Variant": variant["label"],
-                "Status": "Winner" if is_winner else ("Failed" if variant.get("error") else "OK"),
+                "Status": "Highest simulated return" if is_winner else ("Failed" if variant.get("error") else "OK"),
                 "Strategy ID": strategy_id,
                 "Total Return %": metrics.get("total_return_pct", np.nan),
                 "Max Drawdown %": metrics.get("max_drawdown_pct", np.nan),
@@ -1587,7 +1986,7 @@ def build_variant_summary_frame(
                 "Sharpe": metrics.get("sharpe", np.nan),
                 "Win Rate %": metrics.get("win_rate_pct", np.nan),
                 "Trades": metrics.get("total_trades", np.nan),
-                "Confidence vs Winner": score_lookup.get(int(variant["variant_index"]), np.nan),
+                "Similarity to Selected Variant": score_lookup.get(int(variant["variant_index"]), np.nan),
                 "Error": variant.get("error", ""),
             }
         )
@@ -1595,22 +1994,176 @@ def build_variant_summary_frame(
     return pd.DataFrame(rows)
 
 
-def build_equity_figure(curve_df: pd.DataFrame) -> go.Figure:
+def build_equity_figure(curve_df: pd.DataFrame, *, compact: bool = False) -> go.Figure:
     fig = go.Figure()
+    equity = pd.to_numeric(curve_df["equity"], errors="coerce")
     fig.add_trace(
         go.Scatter(
             x=curve_df.index,
-            y=curve_df["equity"],
+            y=equity,
             mode="lines",
             name="Equity",
-            line={"width": 2},
+            line={"width": 2.0, "color": "#2962ff"},
+            fill="tozeroy" if compact else None,
+            fillcolor="rgba(41, 98, 255, 0.07)" if compact else None,
+            hovertemplate="Equity %{y:,.2f}<extra></extra>",
         )
     )
     fig.update_layout(
-        title="Portfolio Equity",
-        xaxis_title="Time",
-        yaxis_title="Equity",
-        margin={"l": 20, "r": 20, "t": 50, "b": 20},
+        title_text="" if compact else "Portfolio Equity",
+        xaxis_title=None if compact else "Time",
+        yaxis_title=None if compact else "Equity",
+        height=280 if compact else None,
+        margin={"l": 12, "r": 12, "t": 16 if compact else 50, "b": 12 if compact else 20},
+        template="plotly_white",
+        hovermode="x unified",
+        showlegend=not compact,
+        paper_bgcolor="rgba(0,0,0,0)",
+        plot_bgcolor="rgba(0,0,0,0)",
+    )
+    if compact:
+        finite_equity = equity[np.isfinite(equity)]
+        if not finite_equity.empty:
+            equity_min = float(finite_equity.min())
+            equity_max = float(finite_equity.max())
+            padding = max((equity_max - equity_min) * 0.12, abs(equity_max) * 0.005, 1.0)
+            fig.update_yaxes(range=[equity_min - padding, equity_max + padding])
+        fig.update_xaxes(showgrid=False, rangeslider_visible=False, fixedrange=True, zeroline=False)
+        fig.update_yaxes(
+            showgrid=True,
+            gridcolor="rgba(0, 0, 0, 0.08)",
+            fixedrange=True,
+            zeroline=False,
+            side="right",
+            tickformat=",.0f",
+        )
+    return fig
+
+
+def build_backtest_market_preview_figure(
+    all_data_df: pd.DataFrame,
+    trades_df: pd.DataFrame,
+    strategy: dict,
+    backtester,
+) -> go.Figure:
+    """Small, static result-card preview. Detailed analysis belongs in Chart Suite."""
+    price_col = _resolve_primary_price_column(all_data_df, backtester, strategy)
+    if price_col is None:
+        raise ValueError("Could not find a primary close column for the market preview.")
+
+    # A thumbnail should stay readable; the full history remains available in Chart Suite.
+    preview_frame = all_data_df.tail(min(DEFAULT_MARKET_VIEW_CANDLES, 100))
+    open_col = _derive_market_field_column(price_col, "open")
+    high_col = _derive_market_field_column(price_col, "high")
+    low_col = _derive_market_field_column(price_col, "low")
+    has_ohlc = all(
+        column_name is not None and column_name in preview_frame.columns
+        for column_name in (open_col, high_col, low_col)
+    )
+    fig = go.Figure()
+    if has_ohlc:
+        fig.add_trace(
+            go.Candlestick(
+                x=preview_frame.index,
+                open=pd.to_numeric(preview_frame[open_col], errors="coerce"),
+                high=pd.to_numeric(preview_frame[high_col], errors="coerce"),
+                low=pd.to_numeric(preview_frame[low_col], errors="coerce"),
+                close=pd.to_numeric(preview_frame[price_col], errors="coerce"),
+                increasing_line_color="#089981",
+                increasing_fillcolor="#089981",
+                decreasing_line_color="#f23645",
+                decreasing_fillcolor="#f23645",
+                whiskerwidth=0.35,
+                hovertemplate=(
+                    "%{x}<br>Open %{open:,.2f}<br>High %{high:,.2f}"
+                    "<br>Low %{low:,.2f}<br>Close %{close:,.2f}<extra></extra>"
+                ),
+                showlegend=False,
+            )
+        )
+    else:
+        fig.add_trace(
+            go.Scatter(
+                x=preview_frame.index,
+                y=pd.to_numeric(preview_frame[price_col], errors="coerce"),
+                mode="lines",
+                line={"width": 2, "color": "#2962ff"},
+                hovertemplate="%{x}<br>%{y:,.2f}<extra></extra>",
+                showlegend=False,
+            )
+        )
+
+    if not trades_df.empty:
+        preview_start = len(all_data_df) - len(preview_frame)
+        entry_x, entry_y, exit_x, exit_y, exit_colors = [], [], [], [], []
+        for trade in trades_df.itertuples(index=False):
+            entry_i = int(trade.entry_i)
+            exit_i = int(trade.exit_i)
+            if preview_start <= entry_i < len(all_data_df):
+                entry_x.append(all_data_df.index[entry_i])
+                entry_y.append(float(trade.entry_price))
+            if preview_start <= exit_i < len(all_data_df):
+                exit_x.append(all_data_df.index[exit_i])
+                exit_y.append(float(trade.exit_price))
+                exit_colors.append("#f23645")
+
+        if entry_x:
+            fig.add_trace(
+                go.Scatter(
+                    x=entry_x,
+                    y=entry_y,
+                    mode="markers",
+                    marker={
+                        "symbol": "triangle-up",
+                        "size": 8,
+                        "color": "#089981",
+                        "line": {"width": 0, "color": "#089981"},
+                    },
+                    hovertemplate="Entry<br>%{x}<br>%{y:,.2f}<extra></extra>",
+                    showlegend=False,
+                )
+            )
+        if exit_x:
+            fig.add_trace(
+                go.Scatter(
+                    x=exit_x,
+                    y=exit_y,
+                    mode="markers",
+                    marker={
+                        "symbol": "triangle-down",
+                        "size": 8,
+                        "color": exit_colors,
+                        "line": {"width": 0, "color": "#f23645"},
+                    },
+                    hovertemplate="Exit<br>%{x}<br>%{y:,.2f}<extra></extra>",
+                    showlegend=False,
+                )
+            )
+
+    fig.update_layout(
+        title_text="",
+        template="plotly_white",
+        height=280,
+        margin={"l": 12, "r": 12, "t": 16, "b": 12},
+        hovermode="closest",
+        dragmode=False,
+        showlegend=False,
+        paper_bgcolor="rgba(0,0,0,0)",
+        plot_bgcolor="rgba(0,0,0,0)",
+    )
+    fig.update_xaxes(
+        fixedrange=True,
+        showgrid=False,
+        rangeslider_visible=False,
+        zeroline=False,
+    )
+    fig.update_yaxes(
+        fixedrange=True,
+        showgrid=True,
+        gridcolor="rgba(0, 0, 0, 0.08)",
+        zeroline=False,
+        side="right",
+        tickformat=",.2f",
     )
     return fig
 
@@ -1749,6 +2302,9 @@ def build_backtest_market_figure(
     strategy: dict,
     results_df: pd.DataFrame,
     backtester,
+    *,
+    include_indicators: bool = True,
+    compact: bool = False,
 ) -> go.Figure:
     price_col = _resolve_primary_price_column(all_data_df, backtester, strategy)
     if price_col is None:
@@ -1770,21 +2326,22 @@ def build_backtest_market_figure(
     price_overlay_cols: list[str] = []
     indicator_panels: dict[str, list[str]] = {}
 
-    for column_name in used_market_cols:
-        if column_name not in all_data_df.columns:
-            continue
-        if not pd.to_numeric(all_data_df[column_name], errors="coerce").notna().any():
-            continue
+    if include_indicators:
+        for column_name in used_market_cols:
+            if column_name not in all_data_df.columns:
+                continue
+            if not pd.to_numeric(all_data_df[column_name], errors="coerce").notna().any():
+                continue
 
-        prefix, field_name = _split_market_column_name(column_name)
-        panel_key = _panel_key_for_indicator(prefix, field_name, primary_prefix)
-        if panel_key is None:
-            continue
-        if panel_key == "price":
-            if column_name != price_col:
-                price_overlay_cols.append(column_name)
-            continue
-        indicator_panels.setdefault(panel_key, []).append(column_name)
+            prefix, field_name = _split_market_column_name(column_name)
+            panel_key = _panel_key_for_indicator(prefix, field_name, primary_prefix)
+            if panel_key is None:
+                continue
+            if panel_key == "price":
+                if column_name != price_col:
+                    price_overlay_cols.append(column_name)
+                continue
+            indicator_panels.setdefault(panel_key, []).append(column_name)
 
     price_overlay_cols = _ordered_unique(price_overlay_cols)
     indicator_panels = {
@@ -1794,7 +2351,7 @@ def build_backtest_market_figure(
     }
     ordered_panel_keys = sorted(indicator_panels.keys(), key=_indicator_panel_sort_key)
 
-    has_volume = bool(volume_col and volume_col in all_data_df.columns)
+    has_volume = bool(include_indicators and volume_col and volume_col in all_data_df.columns)
     subplot_titles = ["Price + Trades"]
     if has_volume:
         subplot_titles.append("Volume")
@@ -1991,8 +2548,8 @@ def build_backtest_market_figure(
         title="Backtest Market View",
         template="plotly_white",
         hovermode="x unified",
-        height=760 + (220 * len(ordered_panel_keys)),
-        margin={"l": 20, "r": 20, "t": 60, "b": 20},
+        height=300 if compact else 760 + (220 * len(ordered_panel_keys)),
+        margin={"l": 12 if compact else 20, "r": 12 if compact else 20, "t": 44 if compact else 60, "b": 12 if compact else 20},
         legend={"orientation": "h", "yanchor": "bottom", "y": 1.01, "xanchor": "left", "x": 0},
     )
     fig.update_xaxes(rangeslider_visible=False, showgrid=True, gridcolor="#e5e7eb")
@@ -2006,9 +2563,466 @@ def build_backtest_market_figure(
         initial_end = all_data_df.index[-1]
         fig.update_xaxes(range=[initial_start, initial_end])
 
-    fig.update_layout(dragmode="pan")
+    fig.update_layout(dragmode=False if compact else "pan")
+    if compact:
+        fig.update_layout(
+            title=None,
+            hovermode="x unified",
+            showlegend=False,
+        )
+        fig.update_yaxes(fixedrange=True)
 
     return fig
+
+
+def _lw_time(ts) -> int:
+    timestamp = pd.Timestamp(ts)
+    if timestamp.tzinfo is None:
+        timestamp = timestamp.tz_localize("UTC")
+    else:
+        timestamp = timestamp.tz_convert("UTC")
+    return int(timestamp.timestamp())
+
+
+def _lw_series_data(frame: pd.DataFrame, column_name: str) -> list[dict]:
+    if column_name not in frame.columns:
+        return []
+    values = pd.to_numeric(frame[column_name], errors="coerce")
+    return [
+        {"time": _lw_time(ts), "value": float(value)}
+        for ts, value in values.dropna().items()
+    ]
+
+
+def build_backtest_lightweight_payload(
+    all_data_df: pd.DataFrame,
+    trades_df: pd.DataFrame,
+    strategy: dict,
+    results_df: pd.DataFrame,
+    backtester,
+    *,
+    max_points: int = 1200,
+) -> dict:
+    price_col = _resolve_primary_price_column(all_data_df, backtester, strategy)
+    if price_col is None:
+        raise ValueError("Could not find a primary close column to render the chart suite.")
+
+    open_col = _derive_market_field_column(price_col, "open")
+    high_col = _derive_market_field_column(price_col, "high")
+    low_col = _derive_market_field_column(price_col, "low")
+    required_price_cols = [open_col, high_col, low_col, price_col]
+    missing_price_cols = [col for col in required_price_cols if col not in all_data_df.columns]
+    if missing_price_cols:
+        raise KeyError(f"Missing OHLC columns for chart suite: {', '.join(missing_price_cols)}")
+
+    frame = all_data_df.tail(max_points).copy()
+    first_visible_i = max(0, len(all_data_df) - len(frame))
+    primary_prefix, _ = _split_market_column_name(price_col)
+    used_market_cols = _collect_used_market_columns(backtester, strategy, results_df, all_data_df)
+    candles = []
+    for ts, row in frame[[open_col, high_col, low_col, price_col]].dropna().iterrows():
+        candles.append(
+            {
+                "time": _lw_time(ts),
+                "open": float(row[open_col]),
+                "high": float(row[high_col]),
+                "low": float(row[low_col]),
+                "close": float(row[price_col]),
+            }
+        )
+
+    colors = ["#2563eb", "#7c3aed", "#0891b2", "#ea580c", "#16a34a", "#dc2626", "#9333ea", "#0f766e"]
+    price_overlays = []
+    indicators = []
+    for column_name in used_market_cols:
+        if column_name not in frame.columns or column_name == price_col:
+            continue
+        prefix, field_name = _split_market_column_name(column_name)
+        panel_key = _panel_key_for_indicator(prefix, field_name, primary_prefix)
+        data = _lw_series_data(frame, column_name)
+        if not data or panel_key is None:
+            continue
+        item = {
+            "name": _series_label(column_name, primary_prefix),
+            "panel": panel_key,
+            "data": data,
+            "color": colors[(len(price_overlays) + len(indicators)) % len(colors)],
+        }
+        if panel_key == "price":
+            price_overlays.append(item)
+        else:
+            indicators.append(item)
+
+    markers = []
+    visible_index = set(range(first_visible_i, len(all_data_df)))
+    if isinstance(trades_df, pd.DataFrame) and not trades_df.empty:
+        for trade in trades_df.itertuples(index=False):
+            entry_i = int(trade.entry_i)
+            exit_i = int(trade.exit_i)
+            pnl_net = float(getattr(trade, "pnl_net_approx", trade.pnl_raw))
+            if entry_i in visible_index:
+                markers.append(
+                    {
+                        "time": _lw_time(all_data_df.index[entry_i]),
+                        "position": "belowBar",
+                        "color": "#16a34a",
+                        "shape": "arrowUp",
+                        "text": f"E {int(trade.trade_id)}",
+                    }
+                )
+            if exit_i in visible_index:
+                markers.append(
+                    {
+                        "time": _lw_time(all_data_df.index[exit_i]),
+                        "position": "aboveBar",
+                        "color": "#16a34a" if pnl_net >= 0 else "#dc2626",
+                        "shape": "arrowDown",
+                        "text": f"X {int(trade.trade_id)}",
+                    }
+                )
+
+    return {
+        "strategyId": str(strategy.get("strategy_id", "Strategy")),
+        "priceName": _series_label(price_col, primary_prefix),
+        "candles": candles,
+        "markers": markers,
+        "priceOverlays": price_overlays,
+        "indicators": indicators[:8],
+    }
+
+
+def render_lightweight_backtest_suite(payload: dict, *, component_key: str):
+    payload_json = json.dumps(payload)
+    components.html(
+        f"""
+        <div id="suite-{component_key}" class="pq-suite">
+          <div class="suite-toolbar">
+            <div>
+              <div class="suite-title"></div>
+              <div class="suite-subtitle">Candles, trade markers, indicators, and drawing tools</div>
+            </div>
+            <div class="tool-row">
+              <button data-tool="pan" class="active">Pan</button>
+              <button data-tool="select">Select</button>
+              <button data-tool="hline">H-Line</button>
+              <button data-tool="trend">Trend</button>
+              <button data-tool="rect">Box</button>
+              <button data-tool="undo">Undo</button>
+              <button data-tool="delete">Delete</button>
+              <button data-tool="clear">Clear All</button>
+            </div>
+          </div>
+          <div class="suite-body">
+            <div class="suite-chart-wrap">
+              <div id="main-chart-{component_key}" class="main-chart"></div>
+              <canvas id="draw-layer-{component_key}" class="draw-layer"></canvas>
+            </div>
+            <div class="suite-side">
+              <div class="side-title">Price Overlays</div>
+              <div id="overlay-controls-{component_key}"></div>
+              <div class="side-title">Indicator Panes</div>
+              <div id="indicator-controls-{component_key}"></div>
+            </div>
+          </div>
+          <div id="indicator-panes-{component_key}" class="indicator-panes"></div>
+        </div>
+        <script src="https://unpkg.com/lightweight-charts@4.2.3/dist/lightweight-charts.standalone.production.js"></script>
+        <script>
+        const payload = {payload_json};
+        const root = document.getElementById("suite-{component_key}");
+        root.querySelector(".suite-title").textContent = payload.strategyId + " | " + payload.priceName;
+        const mainEl = document.getElementById("main-chart-{component_key}");
+        const overlay = document.getElementById("draw-layer-{component_key}");
+        const chart = LightweightCharts.createChart(mainEl, {{
+          width: mainEl.clientWidth,
+          height: 560,
+          layout: {{ background: {{ color: "#ffffff" }}, textColor: "#243d55" }},
+          grid: {{ vertLines: {{ color: "#eef2f7" }}, horzLines: {{ color: "#eef2f7" }} }},
+          timeScale: {{ timeVisible: true, secondsVisible: false }},
+          crosshair: {{ mode: LightweightCharts.CrosshairMode.Normal }}
+        }});
+        const candles = chart.addCandlestickSeries({{
+          upColor: "#16a34a", downColor: "#dc2626",
+          borderUpColor: "#16a34a", borderDownColor: "#dc2626",
+          wickUpColor: "#16a34a", wickDownColor: "#dc2626"
+        }});
+        candles.setData(payload.candles || []);
+        candles.setMarkers(payload.markers || []);
+
+        const overlayControls = document.getElementById("overlay-controls-{component_key}");
+        (payload.priceOverlays || []).forEach((item, idx) => {{
+          const series = chart.addLineSeries({{ color: item.color, lineWidth: 2, visible: idx < 4 }});
+          series.setData(item.data);
+          const label = document.createElement("label");
+          label.innerHTML = `<input type="checkbox" ${{idx < 4 ? "checked" : ""}}> <span style="color:${{item.color}}">${{item.name}}</span>`;
+          label.querySelector("input").addEventListener("change", (event) => series.applyOptions({{ visible: event.target.checked }}));
+          overlayControls.appendChild(label);
+        }});
+
+        const panes = document.getElementById("indicator-panes-{component_key}");
+        const indicatorControls = document.getElementById("indicator-controls-{component_key}");
+        (payload.indicators || []).forEach((item) => {{
+          const pane = document.createElement("div");
+          pane.className = "indicator-pane";
+          panes.appendChild(pane);
+          const indChart = LightweightCharts.createChart(pane, {{
+            width: pane.clientWidth,
+            height: 150,
+            layout: {{ background: {{ color: "#ffffff" }}, textColor: "#526170" }},
+            grid: {{ vertLines: {{ color: "#f3f4f6" }}, horzLines: {{ color: "#f3f4f6" }} }},
+            timeScale: {{ visible: false, timeVisible: true }}
+          }});
+          const line = indChart.addLineSeries({{ color: item.color, lineWidth: 2 }});
+          line.setData(item.data);
+          indChart.timeScale().fitContent();
+          const title = document.createElement("div");
+          title.className = "pane-label";
+          title.textContent = item.panel + " - " + item.name;
+          pane.appendChild(title);
+          const label = document.createElement("label");
+          label.innerHTML = `<input type="checkbox" checked> <span style="color:${{item.color}}">${{item.name}}</span>`;
+          label.querySelector("input").addEventListener("change", (event) => pane.style.display = event.target.checked ? "block" : "none");
+          indicatorControls.appendChild(label);
+        }});
+
+        let currentTool = "pan";
+        const shapes = [];
+        let selectedIndex = -1;
+        let hoverIndex = -1;
+        let draft = null;
+        let dragState = null;
+        overlay.style.pointerEvents = "none";
+        function resizeCanvas() {{
+          const rect = mainEl.getBoundingClientRect();
+          overlay.width = rect.width;
+          overlay.height = rect.height;
+          overlay.style.width = rect.width + "px";
+          overlay.style.height = rect.height + "px";
+          draw();
+        }}
+        function draw() {{
+          const ctx = overlay.getContext("2d");
+          ctx.clearRect(0, 0, overlay.width, overlay.height);
+          shapes.forEach((s, idx) => drawShape(ctx, s, idx === selectedIndex, idx === hoverIndex));
+          if (draft) drawShape(ctx, draft, false, true);
+        }}
+        function drawShape(ctx, s, selected, hovered) {{
+          ctx.save();
+          ctx.strokeStyle = selected ? "#0f172a" : hovered ? "#0891b2" : "#2563eb";
+          ctx.fillStyle = selected ? "rgba(15, 23, 42, 0.10)" : "rgba(37, 99, 235, 0.10)";
+          ctx.lineWidth = selected ? 3 : 2;
+          if (hovered && !selected) ctx.setLineDash([6, 4]);
+          ctx.beginPath();
+          if (s.tool === "hline") {{
+            ctx.moveTo(0, s.y); ctx.lineTo(overlay.width, s.y); ctx.stroke();
+            if (selected) drawHandle(ctx, overlay.width - 12, s.y);
+          }} else if (s.tool === "trend") {{
+            ctx.moveTo(s.x1, s.y1); ctx.lineTo(s.x2, s.y2); ctx.stroke();
+            if (selected) {{ drawHandle(ctx, s.x1, s.y1); drawHandle(ctx, s.x2, s.y2); }}
+          }} else if (s.tool === "rect") {{
+            const x = Math.min(s.x1, s.x2), y = Math.min(s.y1, s.y2);
+            const w = Math.abs(s.x2 - s.x1), h = Math.abs(s.y2 - s.y1);
+            ctx.fillRect(x, y, w, h); ctx.strokeRect(x, y, w, h);
+            if (selected) {{ drawHandle(ctx, x, y); drawHandle(ctx, x + w, y); drawHandle(ctx, x, y + h); drawHandle(ctx, x + w, y + h); }}
+          }}
+          ctx.restore();
+        }}
+        function drawHandle(ctx, x, y) {{
+          ctx.save();
+          ctx.fillStyle = "#ffffff";
+          ctx.strokeStyle = "#0f172a";
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.arc(x, y, 5, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+          ctx.restore();
+        }}
+        function getPoint(event) {{
+          const rect = overlay.getBoundingClientRect();
+          return {{ x: event.clientX - rect.left, y: event.clientY - rect.top }};
+        }}
+        function distanceToSegment(px, py, x1, y1, x2, y2) {{
+          const dx = x2 - x1, dy = y2 - y1;
+          if (dx === 0 && dy === 0) return Math.hypot(px - x1, py - y1);
+          const t = Math.max(0, Math.min(1, ((px - x1) * dx + (py - y1) * dy) / (dx * dx + dy * dy)));
+          return Math.hypot(px - (x1 + t * dx), py - (y1 + t * dy));
+        }}
+        function hitTest(point) {{
+          for (let i = shapes.length - 1; i >= 0; i--) {{
+            const s = shapes[i];
+            if (s.tool === "hline" && Math.abs(point.y - s.y) < 8) return i;
+            if (s.tool === "trend" && distanceToSegment(point.x, point.y, s.x1, s.y1, s.x2, s.y2) < 8) return i;
+            if (s.tool === "rect") {{
+              const x = Math.min(s.x1, s.x2), y = Math.min(s.y1, s.y2);
+              const w = Math.abs(s.x2 - s.x1), h = Math.abs(s.y2 - s.y1);
+              const nearEdge = point.x >= x - 8 && point.x <= x + w + 8 && point.y >= y - 8 && point.y <= y + h + 8;
+              const inside = point.x >= x && point.x <= x + w && point.y >= y && point.y <= y + h;
+              if (nearEdge && inside) return i;
+            }}
+          }}
+          return -1;
+        }}
+        function moveShape(s, dx, dy) {{
+          if (s.tool === "hline") s.y += dy;
+          else {{ s.x1 += dx; s.y1 += dy; s.x2 += dx; s.y2 += dy; }}
+        }}
+        function activateTool(tool) {{
+          currentTool = tool;
+          draft = null;
+          dragState = null;
+          overlay.style.pointerEvents = currentTool === "pan" ? "none" : "auto";
+          overlay.style.cursor = currentTool === "select" ? "default" : currentTool === "pan" ? "default" : "crosshair";
+          root.querySelectorAll(".tool-row button").forEach((b) => b.classList.toggle("active", b.dataset.tool === tool));
+          draw();
+        }}
+        root.querySelectorAll(".tool-row button").forEach((btn) => {{
+          btn.addEventListener("click", () => {{
+            const tool = btn.dataset.tool;
+            if (tool === "undo") {{
+              shapes.pop();
+              selectedIndex = Math.min(selectedIndex, shapes.length - 1);
+              draw();
+              return;
+            }}
+            if (tool === "delete") {{
+              if (selectedIndex >= 0) {{
+                shapes.splice(selectedIndex, 1);
+                selectedIndex = -1;
+                hoverIndex = -1;
+                draw();
+              }}
+              return;
+            }}
+            if (tool === "clear") {{
+              if (shapes.length && confirm("Delete all drawings on this chart?")) {{
+                shapes.length = 0;
+                selectedIndex = -1;
+                hoverIndex = -1;
+                draft = null;
+                draw();
+              }}
+              return;
+            }}
+            activateTool(tool);
+          }});
+        }});
+        overlay.addEventListener("mousedown", (event) => {{
+          if (currentTool === "pan") return;
+          const point = getPoint(event);
+          if (currentTool === "select") {{
+            selectedIndex = hitTest(point);
+            if (selectedIndex >= 0) {{
+              const s = shapes[selectedIndex];
+              dragState = {{ type: "move", start: point, original: {{ ...s }} }};
+              overlay.style.cursor = "grabbing";
+            }}
+            draw();
+            return;
+          }}
+          if (currentTool === "hline") {{
+            draft = {{ tool: "hline", y: point.y }};
+          }} else {{
+            draft = {{ tool: currentTool, x1: point.x, y1: point.y, x2: point.x, y2: point.y }};
+          }}
+          dragState = {{ type: "draw", start: point }};
+          draw();
+        }});
+        overlay.addEventListener("mousemove", (event) => {{
+          if (currentTool === "pan") return;
+          const point = getPoint(event);
+          if (dragState && dragState.type === "draw" && draft) {{
+            if (draft.tool === "hline") draft.y = point.y;
+            else {{ draft.x2 = point.x; draft.y2 = point.y; }}
+            draw();
+            return;
+          }}
+          if (dragState && dragState.type === "move" && selectedIndex >= 0) {{
+            const dx = point.x - dragState.start.x;
+            const dy = point.y - dragState.start.y;
+            shapes[selectedIndex] = {{ ...dragState.original }};
+            moveShape(shapes[selectedIndex], dx, dy);
+            draw();
+            return;
+          }}
+          hoverIndex = currentTool === "select" ? hitTest(point) : -1;
+          overlay.style.cursor = currentTool === "select" && hoverIndex >= 0 ? "grab" : currentTool === "select" ? "default" : "crosshair";
+          draw();
+        }});
+        window.addEventListener("mouseup", () => {{
+          if (dragState && dragState.type === "draw" && draft) {{
+            const valid = draft.tool === "hline" || Math.hypot(draft.x2 - draft.x1, draft.y2 - draft.y1) > 8;
+            if (valid) {{
+              shapes.push(draft);
+              selectedIndex = shapes.length - 1;
+              activateTool("select");
+            }}
+          }}
+          draft = null;
+          dragState = null;
+          if (currentTool === "select") overlay.style.cursor = selectedIndex >= 0 ? "grab" : "default";
+          draw();
+        }});
+        window.addEventListener("keydown", (event) => {{
+          if ((event.key === "Delete" || event.key === "Backspace") && selectedIndex >= 0) {{
+            shapes.splice(selectedIndex, 1);
+            selectedIndex = -1;
+            hoverIndex = -1;
+            draw();
+          }}
+          if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "z") {{
+            shapes.pop();
+            selectedIndex = Math.min(selectedIndex, shapes.length - 1);
+            draw();
+          }}
+        }});
+        chart.timeScale().fitContent();
+        resizeCanvas();
+        window.addEventListener("resize", () => {{
+          chart.applyOptions({{ width: mainEl.clientWidth }});
+          resizeCanvas();
+        }});
+        </script>
+        <style>
+        .pq-suite {{ font-family: Inter, system-ui, sans-serif; color: #243d55; }}
+        .suite-toolbar {{ display: flex; justify-content: space-between; gap: 16px; align-items: center; margin-bottom: 12px; }}
+        .suite-title {{ font-weight: 800; font-size: 16px; }}
+        .suite-subtitle {{ color: #5d6e7f; font-size: 12px; margin-top: 2px; }}
+        .tool-row {{ display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }}
+        .tool-row button {{ border: 1px solid #d8e0ea; background: #fff; color: #243d55; border-radius: 8px; padding: 7px 10px; cursor: pointer; font-weight: 700; }}
+        .tool-row button.active {{ background: #243d55; color: #fff; border-color: #243d55; }}
+        .suite-body {{ display: grid; grid-template-columns: minmax(0, 1fr) 220px; gap: 14px; }}
+        .suite-chart-wrap {{ position: relative; border: 1px solid #d8e0ea; border-radius: 8px; overflow: hidden; }}
+        .main-chart {{ height: 560px; width: 100%; }}
+        .draw-layer {{ position: absolute; inset: 0; pointer-events: none; z-index: 3; }}
+        .suite-side {{ border: 1px solid #d8e0ea; border-radius: 8px; padding: 10px; background: #f8fbfd; max-height: 560px; overflow: auto; }}
+        .side-title {{ font-weight: 800; font-size: 12px; margin: 6px 0; color: #243d55; }}
+        .suite-side label {{ display: block; font-size: 12px; margin: 7px 0; }}
+        .indicator-panes {{ display: grid; gap: 10px; margin-top: 12px; }}
+        .indicator-pane {{ position: relative; height: 150px; border: 1px solid #d8e0ea; border-radius: 8px; overflow: hidden; }}
+        .pane-label {{ position: absolute; left: 10px; top: 6px; z-index: 2; font-size: 12px; font-weight: 800; background: rgba(255,255,255,.82); padding: 2px 6px; border-radius: 6px; }}
+        @media (max-width: 900px) {{ .suite-body {{ grid-template-columns: 1fr; }} .suite-side {{ max-height: none; }} }}
+        </style>
+        """,
+        height=860,
+    )
+
+
+@st.dialog("Chart Suite", width="large")
+def render_backtest_chart_suite_dialog(backtest_state: dict):
+    if not backtest_state:
+        st.info("No chart data available.")
+        return
+    strategy = backtest_state["strategy"]
+    results_df = backtest_state["results_df"]
+    all_data_df = backtest_state["all_data_df"]
+    trades_df = backtest_state["trades_df"]
+    backtester = load_backtester_module()
+    payload = build_backtest_lightweight_payload(all_data_df, trades_df, strategy, results_df, backtester)
+    render_lightweight_backtest_suite(
+        payload,
+        component_key=f"dialog_{str(backtest_state.get('run_id', 'latest')).replace('-', '_')}",
+    )
 
 
 def render_strategy_tutorial():
@@ -2172,8 +3186,8 @@ def render_strategy_tutorial():
                 - `(15m_GC=F_rsi-14)_10-10-ago`
                 - `(15m_GC=F_rsi-14)_1-10-ago.mean`
                 - `(15m_GC=F_rsi-14)_1-10-ago.min`
-                - `(15m_GC=F_close)_all.max`
-                - `(15m_GC=F_close)_all.max%-5`
+                - `(15m_GC=F_close)_all.max` uses all previous rows
+                - `(15m_GC=F_close)_all.max%-5` uses the top 5% threshold of all previous rows
 
                 Reducers and transforms:
                 - `.std`
@@ -2464,7 +3478,7 @@ def render_dsl_copilot(current_code: str):
 
         for idx, message in enumerate(st.session_state.dsl_copilot_messages):
             role = "assistant" if message["role"] == "assistant" else "user"
-            avatar = ai_chat_avatar() if role == "assistant" else None
+            avatar = ai_chat_avatar() if role == "assistant" else user_chat_avatar()
             with st.chat_message(role, avatar=avatar):
                 st.markdown(message["content"])
                 change_summary = str(message.get("change_summary", "")).strip()
@@ -2506,6 +3520,7 @@ def render_dsl_copilot(current_code: str):
                         conversation=st.session_state.dsl_copilot_messages,
                         model_name=st.session_state.selected_llm_model,
                         reasoning_effort=st.session_state.selected_reasoning_effort,
+                        advanced_features=bool(st.session_state.get("advanced_features_enabled", False)),
                     )
                 st.session_state.dsl_copilot_messages.append(
                     {
@@ -2622,49 +3637,9 @@ def render_retry_panel() -> bool:
 
 def render_natural_language_chat_workspace():
     chat = _active_nl_chat()
-    st.markdown("<div class='pq-section-title'>Natural Language Strategy Chat</div>", unsafe_allow_html=True)
-    st.markdown(
-        "<div class='pq-section-subtitle'>Describe, test, and refine strategies in one chat. Prior prompts and DSL are carried forward.</div>",
-        unsafe_allow_html=True,
-    )
 
-    messages = chat.get("messages", [])
-    if not messages:
-        with st.chat_message("assistant", avatar=ai_chat_avatar()):
-            st.markdown(
-                "Describe a trading idea. I will compile it into strategy JSON, run the backtest, and show the result."
-            )
-
-    has_message_backtests = False
-    for message in messages:
-        role = "assistant" if message.get("role") == "assistant" else "user"
-        avatar = ai_chat_avatar() if role == "assistant" else None
-        with st.chat_message(role, avatar=avatar):
-            content = str(message.get("content", "")).strip()
-            if content:
-                st.markdown(content)
-            strategy_json = message.get("strategy_json")
-            if isinstance(strategy_json, dict):
-                with st.expander("Strategy DSL", expanded=False):
-                    st.code(pretty_json(strategy_json), language="json")
-            message_backtest_state = message.get("backtest_state")
-            if isinstance(message_backtest_state, dict):
-                has_message_backtests = True
-                render_backtest_results(message_backtest_state, chat_mode=True)
-
-    chat_backtest_state = chat.get("last_backtest_state")
-    if chat_backtest_state is not None and not has_message_backtests:
-        render_backtest_results(chat_backtest_state, chat_mode=True)
-
-    with st.container(key="nl_chat_settings_button"):
-        if st.button("...", use_container_width=True, key="toggle_nl_chat_settings"):
-            st.session_state.nl_chat_settings_open = not bool(
-                st.session_state.get("nl_chat_settings_open")
-            )
-            st.rerun()
-
-    if st.session_state.get("nl_chat_settings_open"):
-        with st.container(key="nl_chat_settings_panel"):
+    with st.container(key="nl_chat_model_bar"):
+        with st.popover("Model settings", use_container_width=True):
             selected_model = st.selectbox(
                 "Model",
                 options=list(LLM_MODEL_OPTIONS.keys()),
@@ -2677,18 +3652,60 @@ def render_natural_language_chat_workspace():
                 key="selected_reasoning_effort",
             )
             st.caption(REASONING_EFFORT_OPTIONS[selected_reasoning_effort])
+            st.toggle(
+                "Advanced price-action features",
+                key="advanced_features_enabled",
+                help=(
+                    "Lets the model create causal pivots, fitted structures, zones, gaps, "
+                    "motion measurements, and other named feature columns. Standard mode "
+                    "keeps the smaller original DSL prompt."
+                ),
+            )
             st.radio(
                 "Variants",
                 options=list(STRATEGY_VARIANT_OPTIONS),
                 key="selected_strategy_variant_count",
                 horizontal=True,
             )
-            st.caption("Independent generations; winner is backtested.")
+            st.caption("Independent generations; the highest simulated-return variant is shown.")
             memory_count = len(_strategy_memory_items())
             st.caption(f"Memory: {memory_count}/{MAX_STRATEGY_ITERATION_MEMORY}")
             if st.button("Clear Memory", use_container_width=True, key="clear_nl_chat_memory"):
                 clear_strategy_iteration_memory()
                 st.rerun()
+
+    with st.container(
+        key=f"nl_chat_history_{chat['id']}",
+        height=900,
+        border=False,
+    ):
+        messages = chat.get("messages", [])
+        if not messages:
+            with st.chat_message("assistant", avatar=ai_chat_avatar()):
+                st.markdown(
+                    "Describe a trading idea. I will compile it into strategy JSON, run the backtest, and show the result."
+                )
+
+        has_message_backtests = False
+        for message in messages:
+            role = "assistant" if message.get("role") == "assistant" else "user"
+            avatar = ai_chat_avatar() if role == "assistant" else user_chat_avatar()
+            with st.chat_message(role, avatar=avatar):
+                content = str(message.get("content", "")).strip()
+                if content:
+                    st.markdown(content)
+                strategy_json = message.get("strategy_json")
+                message_backtest_state = message.get("backtest_state")
+                if isinstance(strategy_json, dict) and not isinstance(message_backtest_state, dict):
+                    with st.expander("Strategy DSL", expanded=False):
+                        st.code(pretty_json(strategy_json), language="json")
+                if isinstance(message_backtest_state, dict):
+                    has_message_backtests = True
+                    render_backtest_results(message_backtest_state, chat_mode=True)
+
+        chat_backtest_state = chat.get("last_backtest_state")
+        if chat_backtest_state is not None and not has_message_backtests:
+            render_backtest_results(chat_backtest_state, chat_mode=True)
 
     prompt = st.chat_input(
         "Describe or refine a trading strategy",
@@ -2760,6 +3777,7 @@ def build_signal_diagnostics(all_data_df: pd.DataFrame, trades_df: pd.DataFrame)
             "entry_signals": 0,
             "pause_signals": 0,
             "exit_signals": 0,
+            "entries_blocked_by_pause": 0,
             "closed_trades": int(len(trades_df)) if isinstance(trades_df, pd.DataFrame) else 0,
         }
 
@@ -2768,11 +3786,21 @@ def build_signal_diagnostics(all_data_df: pd.DataFrame, trades_df: pd.DataFrame)
             return 0
         return int(all_data_df[column_name].fillna(False).astype(bool).sum())
 
+    entry_series = all_data_df.get(
+        "entry_allowed",
+        pd.Series(False, index=all_data_df.index),
+    ).fillna(False).astype(bool)
+    pause_series = all_data_df.get(
+        "pause_allowed",
+        pd.Series(False, index=all_data_df.index),
+    ).fillna(False).astype(bool)
+
     return {
         "rows": int(len(all_data_df)),
         "entry_signals": _count_bool_column("entry_allowed"),
         "pause_signals": _count_bool_column("pause_allowed"),
         "exit_signals": _count_bool_column("exit_allowed"),
+        "entries_blocked_by_pause": int((entry_series & pause_series).sum()),
         "closed_trades": int(len(trades_df)) if isinstance(trades_df, pd.DataFrame) else 0,
     }
 
@@ -2839,8 +3867,12 @@ def render_backtest_results(backtest_state: dict, *, chat_mode: bool = False):
 
     st.markdown("<div class='pq-section-title'>Backtest Result</div>", unsafe_allow_html=True)
     st.markdown(
-        "<div class='pq-section-subtitle'>Verdict first, full audit trail below.</div>",
+        "<div class='pq-section-subtitle'>Simulation summary first, full audit trail below.</div>",
         unsafe_allow_html=True,
+    )
+    st.caption(
+        "Backtest results can be wrong, may omit real-world costs or market conditions, "
+        "and are not investment advice."
     )
 
     with st.expander("View Strategy DSL", expanded=False):
@@ -2867,7 +3899,7 @@ def render_backtest_results(backtest_state: dict, *, chat_mode: bool = False):
         sharpe_value = float(metrics.get("sharpe", np.nan))
         sharpe_text = "n/a" if np.isnan(sharpe_value) else f"{sharpe_value:.2f}"
         m1, m2, m3 = st.columns(3)
-        m1.metric("Revenue", f"{float(metrics['total_return_pct']):.2f}%")
+        m1.metric("Simulated Return", f"{float(metrics['total_return_pct']):.2f}%")
         m2.metric("Sharpe", sharpe_text)
         m3.metric("Drawdown", f"{float(metrics['max_drawdown_pct']):.2f}%")
 
@@ -2877,14 +3909,21 @@ def render_backtest_results(backtest_state: dict, *, chat_mode: bool = False):
         aux3.metric("Win Rate", f"{float(metrics['win_rate_pct']):.2f}%")
         if int(metrics["total_trades"]) == 0:
             entry_signal_count = int(signal_diagnostics.get("entry_signals", 0))
+            blocked_entry_count = int(signal_diagnostics.get("entries_blocked_by_pause", 0))
             if entry_signal_count <= 0:
                 st.warning(
                     "No trades were generated because the compiled entry signal never became true in the available data."
                 )
+            elif blocked_entry_count >= entry_signal_count:
+                st.warning(
+                    f"All {entry_signal_count} entry signals were blocked by `pause_if`. "
+                    "The strategy logic is contradictory or the pause rule is too broad."
+                )
             else:
                 st.warning(
                     "Entry signals were generated, but no closed trades were produced. "
-                    "Check whether trades stayed open, were blocked by sizing/margin/risk rules, or were only visible as open paper positions."
+                    f"{blocked_entry_count} were blocked by `pause_if`. Check whether remaining "
+                    "signals stayed open or were blocked by sizing, margin, or risk rules."
                 )
             d1, d2, d3, d4 = st.columns(4)
             d1.metric("Rows Tested", str(int(signal_diagnostics.get("rows", 0))))
@@ -2892,22 +3931,43 @@ def render_backtest_results(backtest_state: dict, *, chat_mode: bool = False):
             d3.metric("Pause Signals", str(int(signal_diagnostics.get("pause_signals", 0))))
             d4.metric("Exit Signals", str(int(signal_diagnostics.get("exit_signals", 0))))
 
-    chart_left, chart_right = st.columns(2, gap="large")
+    preview_header_col, suite_button_col = st.columns([0.72, 0.28], vertical_alignment="center")
+    with preview_header_col:
+        st.subheader("Performance Preview")
+        st.caption("Compact overview only. Open Chart Suite for indicators, drawing tools, and detailed navigation.")
+    with suite_button_col:
+        if st.button(
+            "Open Chart Suite",
+            type="primary",
+            use_container_width=True,
+            key=f"open_chart_suite_{run_id}",
+        ):
+            render_backtest_chart_suite_dialog(backtest_state)
+
+    chart_left, chart_right = st.columns(2, gap="medium")
     with chart_left:
-        st.subheader("Performance")
-        st.plotly_chart(
-            build_equity_figure(curve_df),
-            use_container_width=True,
-            key=f"backtest_equity_{run_id}",
-        )
+        with st.container(border=True):
+            st.caption("EQUITY CURVE")
+            st.plotly_chart(
+                build_equity_figure(curve_df, compact=True),
+                use_container_width=True,
+                config={"displayModeBar": False, "scrollZoom": False, "displaylogo": False, "staticPlot": True},
+                key=f"backtest_equity_{run_id}",
+            )
     with chart_right:
-        st.subheader("Trades")
-        st.plotly_chart(
-            build_backtest_market_figure(all_data_df, trades_df, strategy, results_df, backtester),
-            use_container_width=True,
-            config={"scrollZoom": True, "displaylogo": False},
-            key=f"backtest_market_{run_id}",
-        )
+        with st.container(border=True):
+            st.caption("TRADE PREVIEW")
+            st.plotly_chart(
+                build_backtest_market_preview_figure(
+                    all_data_df,
+                    trades_df,
+                    strategy,
+                    backtester,
+                ),
+                use_container_width=True,
+                config={"displayModeBar": False, "scrollZoom": False, "displaylogo": False, "staticPlot": True},
+                key=f"backtest_market_{run_id}",
+            )
 
     st.subheader("Robustness")
     if input_mode == "Natural Language":
@@ -2925,11 +3985,12 @@ def render_backtest_results(backtest_state: dict, *, chat_mode: bool = False):
         r4.metric("Volatility Consistency", f"{float(prompt_robustness.get('volatility_consistency_pct', 0.0)):.0f}/100")
         st.caption(
             str(prompt_robustness.get("summary", "")).strip()
-            or "Higher means independently generated variants behaved more like the winner."
+            or "Higher means independently generated variants behaved more like the selected variant."
         )
         st.caption(
             f"Variants tested: `{len(variant_results)}` | Successful: `{len(successful_variants)}` | "
-            f"Winner: `{winner_variant['label'] if winner_variant is not None else 'n/a'}`"
+            "Selected by highest simulated return: "
+            f"`{winner_variant['label'] if winner_variant is not None else 'n/a'}`"
         )
         if len(variant_results) == 1:
             st.caption("A single generated strategy cannot prove robustness. Use 3 or 7 variants for a stronger sample.")
@@ -3007,7 +4068,7 @@ def render_backtest_results(backtest_state: dict, *, chat_mode: bool = False):
 
             for variant in sorted(variant_results, key=lambda item: int(item["variant_index"])):
                 is_winner = int(variant["variant_index"]) == best_variant_index
-                variant_title = variant["label"] + (" (Winner)" if is_winner else "")
+                variant_title = variant["label"] + (" (Highest simulated return)" if is_winner else "")
                 variant_strategy = variant.get("strategy") or variant.get("generated_strategy_json")
                 confidence_vs_winner = prompt_robustness.get("per_variant_scores", {}).get(
                     int(variant["variant_index"]),
@@ -3015,7 +4076,7 @@ def render_backtest_results(backtest_state: dict, *, chat_mode: bool = False):
                 )
                 with st.expander(variant_title, expanded=False):
                     if np.isfinite(float(confidence_vs_winner)):
-                        st.caption(f"Similarity to winner: `{float(confidence_vs_winner):.0f}/100`")
+                        st.caption(f"Similarity to selected variant: `{float(confidence_vs_winner):.0f}/100`")
                     if variant.get("error"):
                         st.error(variant["error"])
                     elif variant_strategy is not None:
@@ -3420,22 +4481,585 @@ def render_integrated_live_terminal():
     _render()
 
 
+LEGACY_EDUCATION_CHAPTERS = [
+    {
+        "id": "rigour_1",
+        "track": "Logic & Rigour",
+        "title": "Discipline Means Determinism",
+        "minutes": 5,
+        "lesson": """
+Trading discipline is not motivational intensity. It is the ability to define a decision
+before the outcome is known, execute it consistently, and preserve an audit trail.
+
+A deterministic rule produces the same action from the same inputs. “Buy when the chart
+looks strong” is not deterministic. “Enter on the next bar after EMA 20 crosses above
+EMA 50” is deterministic. Strictness makes a claim testable; testability makes learning possible.
+
+The professional loop is: **hypothesis → exact rule → historical test → falsification attempt
+→ controlled deployment → review**. Never rewrite the rule after seeing an inconvenient trade.
+""",
+        "takeaway": "Discipline is an executable specification, not a personality trait.",
+        "question": "Which rule is mathematically auditable?",
+        "choices": [
+            "Buy when momentum feels convincing.",
+            "Buy next bar when RSI crosses above 30; risk 0.5% of equity.",
+            "Buy gold when the macro environment looks supportive.",
+        ],
+        "answer": 1,
+        "explanation": "It defines the observable, threshold, event, timing, and risk before the outcome.",
+    },
+    {
+        "id": "rigour_2",
+        "track": "Logic & Rigour",
+        "title": "Claims, Variables, and Falsification",
+        "minutes": 6,
+        "lesson": """
+A strategy starts as a falsifiable claim: “After event X, return Y is unusually positive over
+horizon Z after costs.” Define every noun. What is “after”? Which return? Which market session?
+Which costs? What invalidates the claim?
+
+Separate **parameters** chosen before testing from **observations** produced by testing.
+Record the hypothesis, universe, timeframe, sample, execution convention, and success criterion.
+If these move after results appear, you are fitting a story rather than testing a claim.
+
+Prefer a simple rule that survives hostile tests over a complicated rule that explains the past perfectly.
+""",
+        "takeaway": "A useful hypothesis tells you in advance what evidence would prove it wrong.",
+        "question": "What should be written before running the first backtest?",
+        "choices": [
+            "Only the expected profit.",
+            "The hypothesis, sample, execution assumptions, costs, and rejection criterion.",
+            "A list of indicators to optimize until one works.",
+        ],
+        "answer": 1,
+        "explanation": "Pre-registration limits hindsight and makes the experiment interpretable.",
+    },
+    {
+        "id": "rigour_3",
+        "track": "Logic & Rigour",
+        "title": "Time, Information, and Lookahead",
+        "minutes": 6,
+        "lesson": """
+At every simulated decision, ask: **what was actually knowable at that instant?** A candle's
+closing value is known only after the candle closes. A signal calculated from that close cannot
+also receive that same closing fill. It must execute at a later available price.
+
+Higher-timeframe candles require extra care: a weekly candle labelled Monday contains information
+from the rest of that week. Data must be aligned by availability, not merely by its database label.
+
+Other leakage channels include backward filling, centered rolling windows, revised datasets,
+survivorship-biased universes, and selecting parameters using the final test set.
+""",
+        "takeaway": "Chronology is a hard invariant: information first, decision second, fill third.",
+        "question": "A signal uses today's final close. What is the earliest defensible default fill?",
+        "choices": ["Today's close", "The next bar's open", "Yesterday's open"],
+        "answer": 1,
+        "explanation": "The completed close cannot generate a decision early enough to guarantee that same close.",
+    },
+    {
+        "id": "dsl_1",
+        "track": "Complete DSL",
+        "title": "Strategy Contract and Market Fields",
+        "minutes": 7,
+        "lesson": """
+Every strategy is JSON with a `strategy_id`, a `direction`, `comparisons`, and action lists:
+`entry_if`, `pause_if`, and `exit_if`. Use `execution_price_col` when the traded market must
+be explicit. The schema can describe `long` or `short`; the current PocketQuant execution
+engine is long-only, so a short-labelled payload must not be interpreted as a validated short simulation.
+
+Market fields follow `(interval_asset_field)`, for example `(1d_GC=F_close)` or
+`(15m_BTC-USD_volume)`. Supported intervals are `1m`, `5m`, `15m`, `30m`, `1h`, `4h`,
+`1d`, `1w`, and `1mo`.
+
+Lookback indicators append their period: `sma-50`, `ema-20`, `rsi-14`,
+`bollingerupper-20`, `bollingermid-20`, `bollingerlower-20`, and `bollingerwidth-20`.
+MACD fields are `macdline`, `macdsignal`, and `macdhist`. A `_kalman` suffix selects the
+causally filtered version where supported.
+""",
+        "takeaway": "The field name is a typed address: timeframe, market, measurement.",
+        "question": "Which field correctly names 14-period daily RSI for gold futures?",
+        "choices": ["(GC=F_1d_rsi)", "(1d_GC=F_rsi-14)", "(1d_rsi-14_GC=F)"],
+        "answer": 1,
+        "explanation": "DSL fields are ordered interval, asset, then field with its required lookback.",
+    },
+    {
+        "id": "dsl_2",
+        "track": "Complete DSL",
+        "title": "Expressions, History, and Reducers",
+        "minutes": 8,
+        "lesson": """
+Fields may be combined with numeric literals and `+`, `-`, `*`, `/`. Parenthesized fields are
+atomic values; square brackets group calculations. Add `.abs` to an evaluated scalar expression.
+
+Historical syntax is `_n-z-ago`. A single point such as `_2-2-ago` is valid directly.
+A range must be reduced with `.mean`, `.max`, `.min`, `.std`, `.change`, `.pct_change`,
+or `.max%-N`. Example: `(1d_GC=F_close)_1-20-ago.max`.
+
+`_all` uses all prior observations and requires a reducer or percentile. The engine shifts first,
+so `(1d_GC=F_close)_all.max` excludes the current observation. Never use negative shifts.
+""",
+        "takeaway": "Every range must collapse to one number before it can be compared.",
+        "question": "Which expression is a valid trailing 10-bar maximum excluding the current bar?",
+        "choices": [
+            "(1d_GC=F_close)_1-10-ago.max",
+            "(1d_GC=F_close)_1-10-ago",
+            "(1d_GC=F_close)_-10.max",
+        ],
+        "answer": 0,
+        "explanation": "The positive historical range is reduced to one scalar with `.max`.",
+    },
+    {
+        "id": "dsl_3",
+        "track": "Complete DSL",
+        "title": "Comparisons, Classes, and Events",
+        "minutes": 8,
+        "lesson": """
+A comparison contains `id`, `class`, `field_a`, `operator`, `field_b`, and `cross`.
+Operators are `==`, `<=`, `>=`, `=!`, `<`, and `>`. The result is a Boolean series.
+
+Classes bundle comparisons for action logic. One comparison may belong to several comma-separated
+classes, but every class referenced by an action must exist.
+
+`cross: true` keeps only the transition from false to true. Use it sparingly—normally on one
+comparison or at the grouped action level. `lookback_tolerance: n` keeps a condition eligible
+when its original signal occurred recently, without recursively extending itself.
+""",
+        "takeaway": "Comparisons describe facts; classes give those facts reusable logical names.",
+        "question": "Why use `cross: true` for EMA 20 > EMA 50?",
+        "choices": [
+            "To keep every bar while EMA 20 remains above EMA 50.",
+            "To keep only the first false-to-true transition.",
+            "To inspect future EMA values.",
+        ],
+        "answer": 1,
+        "explanation": "Cross converts a persistent state into a discrete event.",
+    },
+    {
+        "id": "dsl_4",
+        "track": "Complete DSL",
+        "title": "Actions: Entry, Pause, Exit",
+        "minutes": 9,
+        "lesson": """
+`entry_if`, `pause_if`, and `exit_if` consume classes. Separate outer items are OR alternatives;
+a nested list is an AND group. Thus `[["(1)_true", "(2)_true"], ["(3)_true"]]` means
+`(1 AND 2) OR 3`.
+
+Clauses can inspect Boolean history:
+`(2)_true_1-5-ago_min-2` means class 2 was true at least twice in bars 1 through 5.
+Modes are `min-N`, `max-N`, and `exact-N`.
+
+The `_cross` flag applies a rising-edge rule to a whole action group. `_switch` requires every
+referenced class to have reset false before the group may trigger again. Execution priority is
+exit, then pause, then entry.
+""",
+        "takeaway": "Use nesting deliberately: outer OR, inner AND, then explicit time logic.",
+        "question": "Which structure means classes 1 and 2 must both be true?",
+        "choices": [
+            "[\"(1)_true\", \"(2)_true\"]",
+            "[[\"(1)_true\", \"(2)_true\"]]",
+            "\"(1, 2)_false\"",
+        ],
+        "answer": 1,
+        "explanation": "A nested list is one AND group; separate top-level clauses are alternatives.",
+    },
+    {
+        "id": "dsl_5",
+        "track": "Complete DSL",
+        "title": "Runtime State and Active Conditions",
+        "minutes": 8,
+        "lesson": """
+`active_conditions` evaluates the open strategy state. Available runtime variables include
+`rt_equity`, `rt_cash`, `rt_used_margin`, `rt_free_margin`, `rt_margin_level`,
+`rt_open_trades`, `rt_open_pnl`, `rt_realized_pnl`, `rt_avg_entry_price`,
+`rt_bars_since_setup_entry`, and `rt_setup_active`.
+
+Use `buy_if_all` / `buy_if_any` for controlled additions and `exit_if_all` / `exit_if_any`
+for runtime exits. These conditions may combine runtime variables, numbers, and market fields.
+They supplement—not replace—the ordinary entry and exit actions.
+
+PocketQuant evaluates them from information available before the next execution bar opens.
+""",
+        "takeaway": "Signal logic describes the setup; runtime logic governs the position after entry.",
+        "question": "Which variable measures how much capital remains after used margin?",
+        "choices": ["rt_free_margin", "rt_open_trades", "rt_bars_since_setup_entry"],
+        "answer": 0,
+        "explanation": "`rt_free_margin` is equity less used margin.",
+    },
+    {
+        "id": "risk_1",
+        "track": "Risk & Backtesting",
+        "title": "Risk Is a Distribution, Not a Stop",
+        "minutes": 7,
+        "lesson": """
+A stop loss limits one path under assumed liquidity; it does not guarantee the fill. Portfolio risk
+also includes gaps, correlation, leverage, concentration, operational failure, and regime change.
+
+The DSL `risk_management` block supports `stop_loss_pct`, `take_profit_pct`,
+`max_drawdown_pct`, `max_daily_loss_pct`, `max_weekly_loss_pct`, and
+`max_monthly_loss_pct`. Trailing profit uses
+`"trailing_tp": {"activate_at_pct": 3, "lock_in_pct": 1, "hard_tp_pct": 10}`;
+`hard_tp_pct` is optional. Percentages are written as ordinary percentage numbers, so `3` means 3%.
+Position size should be derived from a defined risk budget and stop distance—not from confidence.
+
+Evaluate drawdown depth, drawdown duration, loss clustering, tail outcomes, and exposure alongside
+return. A strategy that cannot be survived cannot compound.
+""",
+        "takeaway": "Risk management controls survival; it does not repair a strategy without edge.",
+        "question": "Two highly correlated positions each risk 1%. What is the main hidden issue?",
+        "choices": ["Their combined factor exposure may behave like one larger bet.", "Nothing; each is below 2%.", "Correlation only matters after profit."],
+        "answer": 0,
+        "explanation": "Nominal position count can conceal concentrated exposure to the same underlying driver.",
+    },
+    {
+        "id": "risk_2",
+        "track": "Risk & Backtesting",
+        "title": "Backtests That Try to Disprove You",
+        "minutes": 8,
+        "lesson": """
+Model commissions, spread, slippage, next-bar execution, and unavailable data. Separate development
+data from untouched evaluation data. Use walk-forward testing when parameters are periodically updated.
+
+Inspect stability across neighboring parameters, markets, and subperiods. A sharp isolated optimum is
+often noise. Compare against simple benchmarks and report failed experiments, not only winners.
+
+Statistical significance is not economic significance. Even a real gross effect may disappear after
+turnover, capacity limits, taxes, latency, and implementation costs.
+""",
+        "takeaway": "A serious backtest is an adversarial experiment, not a marketing chart.",
+        "question": "Which result is generally more credible?",
+        "choices": [
+            "One parameter value earns 80%; neighboring values lose money.",
+            "A broad parameter region remains modestly profitable out of sample after costs.",
+            "The best result among 10,000 unreported trials.",
+        ],
+        "answer": 1,
+        "explanation": "Broad stability and untouched evidence reduce the probability of a fitted accident.",
+    },
+    {
+        "id": "bonus_1",
+        "track": "Market Structure",
+        "title": "Adverse Selection and Execution",
+        "minutes": 7,
+        "lesson": """
+Adverse selection occurs when your trade is more likely to fill precisely when the counterparty has
+better short-term information. A passive buy order may fill because price is about to fall; a market
+order pays spread and impact for immediacy.
+
+Execution quality depends on spread, depth, volatility, queue position, order size, and latency.
+The mid-price is not automatically tradable. Stops can gap, limit orders may not fill, and large orders
+can move the market.
+
+Backtests should distinguish a signal's theoretical price from the fill model used to monetize it.
+""",
+        "takeaway": "A forecast is not a profit until it survives the mechanics of execution.",
+        "question": "Why can a passive limit order show deceptively attractive backtest fills?",
+        "choices": ["Because fills may occur disproportionately before unfavorable moves.", "Because limit orders always remove risk.", "Because the spread is guaranteed profit."],
+        "answer": 0,
+        "explanation": "Being filled is information; the other side may be trading against a changing short-term state.",
+    },
+    {
+        "id": "bonus_2",
+        "track": "Market Structure",
+        "title": "Where Strategy Ideas Come From",
+        "minutes": 8,
+        "lesson": """
+Durable research begins with a mechanism, not an indicator search. Candidate mechanisms include
+risk transfer, forced flows, institutional constraints, delayed information diffusion, behavioral
+biases, liquidity provision, and compensation for bearing unpleasant risks.
+
+Ask who is on the other side, why the pattern might persist, what capacity it has, and what would
+cause it to decay. Then express the mechanism as the simplest measurable hypothesis.
+
+Momentum, mean reversion, carry, value, and relative-value effects are families of hypotheses—not
+automatic strategies. Implementation, costs, horizon, and regime determine whether an observed
+effect is usable.
+""",
+        "takeaway": "An inefficiency needs a plausible source, a measurable expression, and a reason it persists.",
+        "question": "What is the strongest starting point for strategy research?",
+        "choices": ["Trying random indicator combinations", "A plausible market mechanism with a falsifiable prediction", "Choosing the asset with the best recent chart"],
+        "answer": 1,
+        "explanation": "Mechanism-led hypotheses are easier to test, challenge, and monitor for decay.",
+    },
+    {
+        "id": "bonus_3",
+        "track": "Market Structure",
+        "title": "The Quant Research Protocol",
+        "minutes": 6,
+        "lesson": """
+Finish with a repeatable protocol:
+
+1. State the mechanism and falsifiable prediction.
+2. Freeze data definitions, chronology, costs, and evaluation metrics.
+3. Implement the simplest deterministic rule.
+4. Test for leakage and accounting errors.
+5. Challenge it across samples, parameters, regimes, and higher costs.
+6. Use untouched data once.
+7. Paper deploy with monitoring and predefined shutdown conditions.
+8. Review deviations from process—not only profit and loss.
+
+The goal is calibrated uncertainty. A quant does not eliminate judgment; a quant makes judgment
+explicit, measurable, and accountable.
+""",
+        "takeaway": "Strict process converts uncertainty into evidence you can update responsibly.",
+        "question": "When should shutdown conditions be defined?",
+        "choices": ["Before deployment", "After the first large loss", "Only when the strategy stops making money"],
+        "answer": 0,
+        "explanation": "Predefined controls prevent outcome-driven improvisation under pressure.",
+    },
+]
+
+# Kept outside the main app so the complete function reference can grow without
+# obscuring the interface code.
+EDUCATION_CHAPTERS = STRUCTURED_EDUCATION_CHAPTERS
+
+
+def _education_completed_ids() -> set[str]:
+    return set(st.session_state.get("education_completed_ids", []))
+
+
+def _education_role_icon(role: str) -> Path:
+    return {
+        "ai": AI_ICON_PATH,
+        "code": CODE_ICON_PATH,
+        "human": USER_ICON_PATH,
+    }.get(str(role), USER_ICON_PATH)
+
+
+def render_education_workspace():
+    completed = _education_completed_ids()
+    chapter_ids = [chapter["id"] for chapter in EDUCATION_CHAPTERS]
+    selected_id = st.session_state.get("education_chapter_id", chapter_ids[0])
+    if selected_id not in chapter_ids:
+        selected_id = chapter_ids[0]
+        st.session_state.education_chapter_id = selected_id
+    chapter_index = chapter_ids.index(selected_id)
+    chapter = EDUCATION_CHAPTERS[chapter_index]
+
+    icon_col, title_col = st.columns([0.09, 0.91], vertical_alignment="center")
+    with icon_col:
+        role_icon = _education_role_icon(chapter.get("role", "human"))
+        if role_icon.exists():
+            st.image(str(role_icon), width=54)
+    with title_col:
+        st.markdown("<div class='pq-section-title'>PocketQuant Education</div>", unsafe_allow_html=True)
+        st.markdown(
+            "<div class='pq-section-subtitle'>Start in one minute, learn the complete DSL, then use every registered feature deliberately.</div>",
+            unsafe_allow_html=True,
+        )
+    st.warning(
+        "Educational material only. Nothing in this curriculum is investment advice, a recommendation, "
+        "or a promise of results. Examples exist solely to teach logic, research, and software concepts."
+    )
+
+    reference_query = st.session_state.get("education_reference_query", "").strip()
+    if reference_query:
+        query_tokens = reference_query.casefold().split()
+        reference_matches = [
+            entry for entry in EDUCATION_REFERENCE_ENTRIES
+            if all(
+                token in " ".join(str(value) for value in entry.values()).casefold()
+                for token in query_tokens
+            )
+        ]
+        with st.container(border=True):
+            st.subheader("Indicator & feature lookup")
+            if reference_matches:
+                selected_reference_name = st.selectbox(
+                    "Matching functions",
+                    [entry["name"] for entry in reference_matches],
+                    key="education_reference_match",
+                )
+                selected_reference = next(
+                    entry for entry in reference_matches
+                    if entry["name"] == selected_reference_name
+                )
+                st.caption(selected_reference["kind"].upper())
+                st.markdown(f"### `{selected_reference['name']}`")
+                st.code(selected_reference["signature"], language=None)
+                st.write(selected_reference["description"])
+                st.markdown(selected_reference["usage"])
+            else:
+                st.info("No indicator or feature matches this search.")
+
+    with st.container(border=True):
+        st.caption(
+            f"{chapter['track'].upper()} · {chapter['section'].upper()} · "
+            f"CHAPTER {chapter_index + 1} · {chapter['minutes']} MIN"
+        )
+        st.header(chapter["title"])
+        st.markdown(chapter["lesson"])
+        if chapter.get("dsl_example"):
+            with st.expander("Copy the deterministic DSL strategy", expanded=False):
+                st.code(chapter["dsl_example"], language="json")
+        st.info(f"Key idea: {chapter['takeaway']}")
+
+    chapter_links = chapter.get("chapter_links", [])
+    if chapter_links:
+        link_columns = st.columns(len(chapter_links))
+        for link_column, (link_label, target_chapter_id) in zip(
+            link_columns, chapter_links
+        ):
+            with link_column:
+                if st.button(
+                    link_label,
+                    key=f"education_link_{chapter['id']}_{target_chapter_id}",
+                    use_container_width=True,
+                ):
+                    st.session_state.pending_education_chapter_id = target_chapter_id
+                    st.rerun()
+
+    with st.container(border=True):
+        chapter_is_complete = chapter["id"] in completed
+        if st.button(
+            "Completed" if chapter_is_complete else "Mark chapter as read",
+            key=f"education_complete_{chapter['id']}",
+            disabled=chapter_is_complete,
+        ):
+            completed.add(chapter["id"])
+            st.session_state.education_completed_ids = sorted(completed)
+            st.rerun()
+
+    previous_col, next_col = st.columns(2)
+    with previous_col:
+        if st.button("Previous chapter", disabled=chapter_index == 0, use_container_width=True):
+            st.session_state.pending_education_chapter_id = chapter_ids[chapter_index - 1]
+            st.rerun()
+    with next_col:
+        if st.button(
+            "Next chapter",
+            disabled=chapter_index == len(chapter_ids) - 1,
+            use_container_width=True,
+        ):
+            st.session_state.pending_education_chapter_id = chapter_ids[chapter_index + 1]
+            st.rerun()
+
+
 ensure_editor_state()
 
+pending_education_chapter_id = st.session_state.pop("pending_education_chapter_id", None)
+if pending_education_chapter_id:
+    pending_education_chapter = next(
+        (chapter for chapter in EDUCATION_CHAPTERS if chapter["id"] == pending_education_chapter_id),
+        None,
+    )
+    if pending_education_chapter is not None:
+        st.session_state.education_chapter_id = pending_education_chapter_id
+
 pending_workspace_mode = st.session_state.pop("pending_workspace_mode", None)
-if pending_workspace_mode in {"DSL Coding", "Natural Language", "Live Terminal"}:
+if pending_workspace_mode in {"DSL Coding", "Natural Language", "Live Terminal", "Education"}:
     st.session_state.workspace_mode = pending_workspace_mode
 
-app_mode = st.segmented_control(
-    "Workspace",
-    options=["DSL Coding", "Natural Language", "Live Terminal"],
-    key="workspace_mode",
-    label_visibility="collapsed",
-)
+with st.container(key="workspace_mode_switch_shell"):
+    app_mode = st.segmented_control(
+        "Workspace",
+        options=["DSL Coding", "Natural Language", "Live Terminal", "Education"],
+        key="workspace_mode",
+        label_visibility="collapsed",
+    )
 input_mode = "Strategy JSON" if app_mode == "DSL Coding" else app_mode
 
 with st.sidebar:
-    st.header("Configuration")
+    if app_mode == "Education":
+        st.markdown("## PocketQuant Course")
+        st.text_input(
+            "Search indicators & features",
+            key="education_reference_query",
+            placeholder="ATR, pivot, trendline, lookback…",
+        )
+        education_completed = _education_completed_ids()
+        education_total = len(EDUCATION_CHAPTERS)
+        education_progress = len(education_completed) / education_total
+        st.progress(
+            education_progress,
+            text=f"{len(education_completed)} of {education_total} chapters",
+        )
+        st.caption("Choose a fast start or open a grouped section.")
+
+        quick_nl, quick_dsl = st.columns(2)
+        with quick_nl:
+            if st.button("AI · 1 min", key="education_quick_nl", use_container_width=True):
+                st.session_state.pending_education_chapter_id = "ai_one_minute"
+                st.rerun()
+        with quick_dsl:
+            if st.button("DSL · 20 min", key="education_quick_dsl", use_container_width=True):
+                st.session_state.pending_education_chapter_id = "dsl_twenty_minutes"
+                st.rerun()
+
+        legend_columns = st.columns(3)
+        for legend_column, role, label in zip(
+            legend_columns,
+            ("ai", "code", "human"),
+            ("AI help", "DSL", "Human"),
+        ):
+            with legend_column:
+                icon_path = _education_role_icon(role)
+                if icon_path.exists():
+                    st.image(str(icon_path), width=28)
+                st.caption(label)
+
+        chapter_number_lookup = {
+            chapter["id"]: index
+            for index, chapter in enumerate(EDUCATION_CHAPTERS, start=1)
+        }
+        active_chapter_id = st.session_state.get("education_chapter_id")
+        section_names = list(dict.fromkeys(chapter["section"] for chapter in EDUCATION_CHAPTERS))
+        for section_name in section_names:
+            section_chapters = [
+                chapter for chapter in EDUCATION_CHAPTERS if chapter["section"] == section_name
+            ]
+            section_complete = sum(
+                chapter["id"] in education_completed for chapter in section_chapters
+            )
+            section_has_active = any(
+                chapter["id"] == active_chapter_id for chapter in section_chapters
+            )
+            with st.expander(
+                f"{section_name} · {section_complete}/{len(section_chapters)}",
+                expanded=section_has_active or section_name == "Start here",
+            ):
+                for education_chapter in section_chapters:
+                    chapter_id = education_chapter["id"]
+                    is_complete = chapter_id in education_completed
+                    is_active = chapter_id == active_chapter_id
+                    icon_column, button_column = st.columns(
+                        [0.14, 0.86],
+                        vertical_alignment="center",
+                    )
+                    with icon_column:
+                        icon_path = _education_role_icon(
+                            education_chapter.get("role", "human")
+                        )
+                        if icon_path.exists():
+                            st.image(str(icon_path), width=24)
+                    with button_column:
+                        status_mark = (
+                            "✓" if is_complete else f"{chapter_number_lookup[chapter_id]:02d}"
+                        )
+                        if st.button(
+                            f"{status_mark}  {education_chapter['title']}",
+                            key=f"edu_nav_{chapter_id}",
+                            type="primary" if is_active else "secondary",
+                            use_container_width=True,
+                        ):
+                            st.session_state.pending_education_chapter_id = chapter_id
+                            st.rerun()
+
+        st.divider()
+        total_minutes = sum(chapter["minutes"] for chapter in EDUCATION_CHAPTERS)
+        st.caption(f"{education_total} chapters · about {total_minutes} minutes")
+        with st.expander("Course controls", expanded=False):
+            if st.button(
+                "Reset course progress",
+                key="education_reset_progress",
+                use_container_width=True,
+            ):
+                st.session_state.education_completed_ids = []
+                for education_chapter in EDUCATION_CHAPTERS:
+                    st.session_state.pop(f"education_feedback_{education_chapter['id']}", None)
+                st.rerun()
+    else:
+        st.header("Configuration")
+
     if app_mode == "DSL Coding":
         template_name = st.selectbox(
             "Template",
@@ -3461,6 +5085,11 @@ with st.sidebar:
             key="selected_reasoning_effort",
         )
         st.caption(REASONING_EFFORT_OPTIONS[selected_reasoning_effort])
+        st.toggle(
+            "Advanced price-action features",
+            key="advanced_features_enabled",
+            help="Enables the optional named feature-function DSL for the copilot.",
+        )
         if st.button("Load Template", use_container_width=True):
             load_template_into_state(template_name)
         user_prompt = DEFAULT_PROMPT
@@ -3482,26 +5111,30 @@ with st.sidebar:
         if chat_history:
             st.caption("Select a chat to continue refining it.")
         user_prompt = st.session_state.user_prompt_text
-    else:
+    elif app_mode == "Live Terminal":
         user_prompt = st.session_state.user_prompt_text
         strategy_json_text = ""
         st.caption("Live Terminal is crypto-only for now and uses Coinbase public market data.")
+    else:
+        user_prompt = st.session_state.user_prompt_text
+        strategy_json_text = ""
 
-    with st.expander("Live Deployment", expanded=False):
-        st.text_input("Coinbase Product ID", key="live_product_id")
-        st.selectbox("Live Interval", options=list(SUPPORTED_LIVE_INTERVALS), key="live_interval")
-        st.slider("Live Candle Lookback", min_value=120, max_value=350, key="live_candle_limit")
-        st.slider("Order Book Depth", min_value=5, max_value=25, key="live_order_book_depth")
-        st.slider("Live UI Refresh", min_value=1, max_value=30, key="live_refresh_seconds")
-        st.toggle("Auto Refresh Live Terminal", key="live_auto_refresh")
-        st.caption(
-            "Deploy buttons use this Coinbase product and interval. "
-            "The live engine remaps the selected strategy to the target market."
-        )
+    if app_mode != "Education":
+        with st.expander("Live Deployment", expanded=False):
+            st.text_input("Coinbase Product ID", key="live_product_id")
+            st.selectbox("Live Interval", options=list(SUPPORTED_LIVE_INTERVALS), key="live_interval")
+            st.slider("Live Candle Lookback", min_value=120, max_value=350, key="live_candle_limit")
+            st.slider("Order Book Depth", min_value=5, max_value=25, key="live_order_book_depth")
+            st.slider("Live UI Refresh", min_value=1, max_value=30, key="live_refresh_seconds")
+            st.toggle("Auto Refresh Live Terminal", key="live_auto_refresh")
+            st.caption(
+                "Deploy buttons use this Coinbase product and interval. "
+                "The live engine remaps the selected strategy to the target market."
+            )
 
     run_button = (
         st.button("Run Backtest", type="primary", use_container_width=True)
-        if app_mode != "Live Terminal"
+        if app_mode in {"DSL Coding", "Natural Language"}
         else False
     )
 
@@ -3516,6 +5149,8 @@ if app_mode == "DSL Coding":
         render_dsl_copilot(st.session_state.strategy_json_text)
 elif app_mode == "Natural Language":
     render_natural_language_chat_workspace()
+elif app_mode == "Education":
+    render_education_workspace()
 
 
 action = None
@@ -3560,6 +5195,7 @@ if action is not None:
             selected_model = st.session_state.selected_llm_model
             selected_reasoning_effort = st.session_state.selected_reasoning_effort
             selected_variant_count = int(st.session_state.selected_strategy_variant_count)
+            advanced_features_enabled = bool(st.session_state.get("advanced_features_enabled", False))
             if action == "retry":
                 status.write(
                     "Regenerating strategy variants from feedback with OpenAI "
@@ -3593,6 +5229,7 @@ if action is not None:
                 selected_variant_count,
                 selected_model,
                 selected_reasoning_effort,
+                advanced_features_enabled,
             )
             generated_count = sum(1 for variant in generated_variants if not variant.get("error"))
             if action == "retry":
@@ -3696,18 +5333,60 @@ if action is not None:
 
     except json.JSONDecodeError as exc:
         status.update(label="Backtest failed.", state="error")
-        st.error(f"Invalid strategy JSON: {exc}")
+        failure_message = build_strategy_failure_message([f"Invalid strategy JSON: {exc}"])
+        if effective_input_mode == "Natural Language":
+            append_nl_chat_message("assistant", failure_message)
+            st.rerun()
+        st.error(failure_message)
     except ModuleNotFoundError as exc:
         status.update(label="Backtest failed.", state="error")
         missing_name = getattr(exc, "name", None) or str(exc)
         if missing_name == "yfinance":
-            st.error("Missing dependency: `yfinance`. Install it with `python -m pip install yfinance`.")
+            dependency_error = (
+                "Missing dependency: `yfinance`. Install it with `python -m pip install yfinance`."
+            )
         else:
-            st.error(f"Missing dependency: {missing_name}")
+            dependency_error = f"Missing dependency: {missing_name}"
+        failure_message = build_strategy_failure_message([dependency_error])
+        if effective_input_mode == "Natural Language":
+            append_nl_chat_message("assistant", failure_message)
+            st.rerun()
+        st.error(failure_message)
     except Exception as exc:
         status.update(label="Backtest failed.", state="error")
-        st.error(str(exc))
-        if effective_input_mode == "Natural Language" and generated_variants:
+        failure_errors = [
+            variant.get("error")
+            for variant in variant_results
+            if variant.get("error")
+        ]
+        if not failure_errors:
+            failure_errors = [
+                variant.get("error")
+                for variant in generated_variants
+                if variant.get("error")
+            ]
+        if not failure_errors:
+            failure_errors = [str(exc)]
+        failure_message = build_strategy_failure_message(failure_errors)
+
+        if effective_input_mode == "Natural Language":
+            invalid_strategy = next(
+                (
+                    variant.get("generated_strategy_json")
+                    for variant in generated_variants
+                    if isinstance(variant.get("generated_strategy_json"), dict)
+                ),
+                None,
+            )
+            append_nl_chat_message(
+                "assistant",
+                failure_message,
+                strategy_payload=invalid_strategy,
+            )
+            st.rerun()
+
+        st.error(failure_message)
+        if generated_variants:
             with st.expander("Generated Strategy Variants", expanded=True):
                 for variant in sorted(generated_variants, key=lambda item: int(item["variant_index"])):
                     with st.expander(variant["label"], expanded=bool(variant.get("error"))):

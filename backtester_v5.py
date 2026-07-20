@@ -21,6 +21,7 @@ indicators_without_lookback = ['macdsignal',"macdline","macdhist"] #enthält auc
 intervals = ['1m','5m','15m','30m','1h','4h','1d','1w','1mo']
 
 # Examples only. Any ticker accepted by fetch_market_data's yfinance backend can be used.
+# Canonical aliases: natural-language gold / XAUUSD must use GC=F; BTCUSD must use BTC-USD.
 assets = ['GC=F','AAPL']
 
 operator_statements = ['>','<','==','=<','=>','!=']
@@ -39,6 +40,9 @@ in order to backtest, you use a unique dsl which is used to backtest the strateg
 
 a dataframe will be calculated including all the used indicators and ohlcv data. it will be aligned for all used assets and intervals.
 Assets are yfinance tickers, not a closed enum. Use the asset/timeframe requested by the user when possible.
+Canonical asset rule: when the user says gold, spot gold, XAUUSD, XAU-USD, or XAU/USD,
+use the Yahoo Finance gold futures ticker GC=F in every DSL field and in execution_price_col.
+Use BTC-USD for BTCUSD/Bitcoin USD and ETH-USD for ETHUSD/Ethereum USD.
 Supported intervals are: 1m, 5m, 15m, 30m, 1h, 4h, 1d, 1w, 1mo.
 
 the base of backtesting will be defining comparisons and bringing them together in conditions.
@@ -62,7 +66,6 @@ there will be an iteration over all timestamps comparing the field_a and field_b
                        indicators with lookback must always be followed by -(lookback)  e.g. sma-12 rsi-30 . it is illegal to use them without lookback.
                        or  use default lookbacks if none are specified.
                         or  indicators without lookback: ("macdsignal", "macdline", "macdhist")
-                         or  events/structures: ("resistancestrength", "resistanceproximity", "supportstrength", "supportproximity")
 
 you can refer to dataframe columns like so: (interval_asset_column) e.g. 15m_GC=F_close or 1d_AAPL_close.
 If a strategy references multiple assets or intervals, the execution price defaults to the first close column referenced by the strategy.
@@ -76,7 +79,7 @@ example: input: buy if rsi is underbought expected output: condition_type: entry
 
 you can apply shifts like so: (column name)_n-z-ago it will choose all fields of previous index n to z the index of the current timestamp is 0.
 
- you can also write _all to choose all timetamps.
+ you can also write _all to choose all previous timestamps.
 
 n-n_ago selects the one column of index n e.g. 2-2-ago. this can be used alone, as it always returns a unique number.
 
@@ -105,9 +108,6 @@ example: check, if rsi 10 has doubled within the last 10 candles:
 field_a: "(15m_GC=F_rsi) operator: >= field_b: (15m_GC=F_rsi-10)_10-10-ago * 2 annotation: the 10 appears 3 times because it is both the lookbck and the shift, do not get confused.
 
 you can structure calculations in [] and do additional shifts and calculations with them. this is useful for complex strategies.
-example: input: check if the ratio between support_strength and volatility is in the top 5% of all timestamps. this might indicate a low risk setup.
-output:  field_a: "(15m_GC=F_support_strength) / (15m_GC=F_volatility)"  operator: >= field_b: "[(15m_GC=F_support_strength) / (15m_GC=F_volatility)]_all.max%-5"
-
 in theory, you could calculate sma using close_n-z-ago.mean just use sma, never overcomplicate things,
 however, you are encouraged to build custom indicators for users, using calculations with any column.
 maybe someone wants sma calculated based on the high column! input: calculate sma on the low column. output: field_a: "(15m_GC=F_low).mean"
@@ -670,6 +670,11 @@ def collect_strategy_expression_strings(results_df: pd.DataFrame, strategy_paylo
     strategy = parse_strategy_payload(strategy_payload) if strategy_payload is not None else {}
     if isinstance(strategy, dict):
         expressions.extend(_flatten_nested_strings(strategy.get("active_conditions", {})))
+        try:
+            from price_action_features import feature_expression_strings
+            expressions.extend(feature_expression_strings(strategy.get("features", {})))
+        except ImportError:
+            pass
 
     return expressions
 
@@ -692,23 +697,95 @@ def extract_interval_asset_combinations(
     return sorted(set(unique_interval_asset_combinations))
 
 
+def _bar_duration_offset(interval: str):
+    offsets = {
+        "1m": pd.Timedelta(minutes=1),
+        "5m": pd.Timedelta(minutes=5),
+        "15m": pd.Timedelta(minutes=15),
+        "30m": pd.Timedelta(minutes=30),
+        "1h": pd.Timedelta(hours=1),
+        "4h": pd.Timedelta(hours=4),
+        "1d": pd.Timedelta(days=1),
+        "1w": pd.Timedelta(weeks=1),
+        "1mo": pd.DateOffset(months=1),
+    }
+    offset = offsets.get(interval)
+    if offset is None:
+        raise ValueError(f"Unsupported interval for availability alignment: {interval}")
+    return offset
+
+
+def _shift_index_to_bar_availability(index: pd.Index, interval: str) -> pd.Index:
+    """
+    Yahoo timestamps identify the start/session label of a candle. Strategy code must
+    not see that candle's completed OHLCV values until the candle has finished.
+    """
+    return index + _bar_duration_offset(interval)
+
+
+def _resample_market_frame(processed_data: pd.DataFrame, interval: str) -> pd.DataFrame:
+    """Build advertised timeframes that Yahoo Finance does not expose natively."""
+    if interval != "4h":
+        return processed_data
+
+    aggregation = {}
+    close_columns = []
+    for column_name in processed_data.columns:
+        field_name = str(column_name).rsplit("_", 1)[-1].lower()
+        if field_name == "open":
+            aggregation[column_name] = "first"
+        elif field_name == "high":
+            aggregation[column_name] = "max"
+        elif field_name == "low":
+            aggregation[column_name] = "min"
+        elif field_name == "close":
+            aggregation[column_name] = "last"
+            close_columns.append(column_name)
+        elif field_name == "volume":
+            aggregation[column_name] = "sum"
+
+    if not aggregation:
+        return processed_data
+
+    resampled = processed_data.resample("4h", label="left", closed="left").agg(aggregation)
+    if close_columns:
+        resampled = resampled.dropna(subset=close_columns, how="all")
+    return resampled
+
+
 def fetch_market_data(unique_interval_asset_combinations: list[str]) -> pd.DataFrame:
     import yfinance as yf
 
     if not unique_interval_asset_combinations:
         raise ValueError("No interval/asset combinations found in the strategy.")
 
+    cache_dir = Path(__file__).resolve().parent / ".yfinance_cache"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    yf.cache.set_cache_location(str(cache_dir))
+
     market_data_df = {}
     all_data_df = pd.DataFrame()
 
     for interval_asset in unique_interval_asset_combinations:
         interval, asset = interval_asset.rsplit("_", 1)
+        yahoo_interval = {
+            "4h": "1h",
+            "1w": "1wk",
+        }.get(interval, interval)
+        yahoo_period = {
+            "1m": "7d",
+            "5m": "60d",
+            "15m": "60d",
+            "30m": "60d",
+            "1h": "730d",
+            "4h": "730d",
+        }.get(interval, "max")
 
         print(f"Fetching data for {asset} with interval {interval}")
         data = yf.download(
             tickers=asset,
-            interval=interval,
-            period="max",
+            interval=yahoo_interval,
+            period=yahoo_period,
         )
 
         if data.empty:
@@ -730,19 +807,22 @@ def fetch_market_data(unique_interval_asset_combinations: list[str]) -> pd.DataF
 
                 if original_col_name:
                     new_col_name = f"{interval}_{asset}_{original_col_name}"
-                    processed_data[new_col_name] = data[col_tuple]
+                    processed_data[new_col_name] = data[col_tuple].to_numpy()
                     found_ohlcv = True
         else:
             for col in ["Open", "High", "Low", "Close", "Volume"]:
                 if col in data.columns:
                     new_col_name = f"{interval}_{asset}_{col.lower()}"
-                    processed_data[new_col_name] = data[col]
+                    processed_data[new_col_name] = data[col].to_numpy()
                     found_ohlcv = True
 
         if not found_ohlcv or processed_data.empty:
             print(f"No OHLCV columns found or processed data is empty for {interval_asset}. Skipping.")
             continue
 
+        processed_data = _resample_market_frame(processed_data, interval)
+        processed_data.index = _shift_index_to_bar_availability(processed_data.index, interval)
+        processed_data[f"{interval}_{asset}__bar_available"] = True
         market_data_df[interval_asset] = processed_data
 
         if all_data_df.empty:
@@ -753,6 +833,13 @@ def fetch_market_data(unique_interval_asset_combinations: list[str]) -> pd.DataF
         print(f"Successfully fetched and merged data for {interval_asset}.")
 
     all_data_df = all_data_df.sort_index()
+    availability_cols = [col for col in all_data_df.columns if col.endswith("__bar_available")]
+    for col in availability_cols:
+        all_data_df[col] = all_data_df[col].fillna(False).astype(bool)
+    # Forward filling is causal because every source row is timestamped at the
+    # moment its candle becomes available. This also makes mixed timeframes usable.
+    value_cols = [col for col in all_data_df.columns if col not in availability_cols]
+    all_data_df[value_cols] = all_data_df[value_cols].ffill()
     print("Final all_data_df shape:", all_data_df.shape)
     print(all_data_df.head())
     return all_data_df
@@ -1064,19 +1151,20 @@ def _apply_shift_reducer_to_series(
     out = s.astype(float)
 
     if all_flag:
-        # _all requires reducer or max%-N
+        # _all uses only prior rows, so percentile/rank thresholds do not look ahead.
+        prior = out.shift(1)
         if maxpct is not None:
             q = 1.0 - (int(maxpct) / 100.0)
-            out = _broadcast_scalar(float(out.quantile(q)))
+            out = prior.expanding(min_periods=1).quantile(q)
         elif reducer is not None:
             if reducer == "mean":
-                out = _broadcast_scalar(float(out.mean()))
+                out = prior.expanding(min_periods=1).mean()
             elif reducer == "max":
-                out = _broadcast_scalar(float(out.max()))
+                out = prior.expanding(min_periods=1).max()
             elif reducer == "min":
-                out = _broadcast_scalar(float(out.min()))
+                out = prior.expanding(min_periods=1).min()
             elif reducer == "std":
-                out = _broadcast_scalar(float(out.std(ddof=0)))
+                out = prior.expanding(min_periods=1).std(ddof=0)
             else:
                 raise ValueError(f"Illegal reducer for _all: .{reducer}")
         else:
@@ -1868,6 +1956,129 @@ def _coerce_result_to_dict(result):
         return json.loads(s)
     raise TypeError(f"result must be dict or JSON string, got {type(result)}")
 
+
+ASSET_ALIASES = {
+    "XAUUSD": "GC=F",
+    "XAU-USD": "GC=F",
+    "XAU/USD": "GC=F",
+    "BTCUSD": "BTC-USD",
+    "BTC/USD": "BTC-USD",
+    "ETHUSD": "ETH-USD",
+    "ETH/USD": "ETH-USD",
+}
+
+
+def normalize_strategy_asset_aliases(strategy_payload) -> dict:
+    """Normalize common human/FX symbols to the canonical Yahoo Finance tickers."""
+    strategy = _coerce_result_to_dict(strategy_payload)
+    interval_pattern = "|".join(re.escape(interval) for interval in intervals)
+    alias_pattern = "|".join(
+        re.escape(alias)
+        for alias in sorted(ASSET_ALIASES, key=len, reverse=True)
+    )
+    market_field_pattern = re.compile(
+        rf"(?P<interval>{interval_pattern})_(?P<asset>{alias_pattern})_",
+        re.IGNORECASE,
+    )
+
+    def normalize_value(value):
+        if isinstance(value, dict):
+            return {
+                normalize_value(key) if isinstance(key, str) else key: normalize_value(nested)
+                for key, nested in value.items()
+            }
+        if isinstance(value, list):
+            return [normalize_value(nested) for nested in value]
+        if isinstance(value, tuple):
+            return tuple(normalize_value(nested) for nested in value)
+        if not isinstance(value, str):
+            return value
+
+        def replace_market(match):
+            canonical_asset = ASSET_ALIASES[match.group("asset").upper()]
+            return f"{match.group('interval').lower()}_{canonical_asset}_"
+
+        return market_field_pattern.sub(replace_market, value)
+
+    return normalize_value(strategy)
+
+
+def validate_strategy_contract(strategy_payload) -> dict:
+    """Validate structural DSL invariants before fetching data or running a backtest."""
+    strategy = normalize_strategy_asset_aliases(strategy_payload)
+    try:
+        from price_action_features import validate_features
+        validate_features(strategy.get("features", {}))
+    except ImportError as exc:
+        if strategy.get("features"):
+            raise RuntimeError("Advanced feature module is unavailable.") from exc
+    comparisons = strategy.get("comparisons")
+    if not isinstance(comparisons, list) or not comparisons:
+        raise ValueError("Strategy DSL validation failed: `comparisons` must be a non-empty list.")
+
+    comparison_ids = set()
+    defined_classes = set()
+    valid_operators = {"==", "<=", ">=", "=!", "<", ">"}
+    for position, comparison in enumerate(comparisons, start=1):
+        if not isinstance(comparison, dict):
+            raise ValueError(
+                f"Strategy DSL validation failed: comparison {position} must be a JSON object."
+            )
+        try:
+            comparison_id = int(comparison.get("id"))
+        except (TypeError, ValueError) as exc:
+            raise ValueError(
+                f"Strategy DSL validation failed: comparison {position} has an invalid `id`."
+            ) from exc
+        if comparison_id in comparison_ids:
+            raise ValueError(
+                f"Strategy DSL validation failed: duplicate comparison id `{comparison_id}`."
+            )
+        comparison_ids.add(comparison_id)
+
+        classes = _parse_classes(comparison.get("class"))
+        if not classes:
+            raise ValueError(
+                f"Strategy DSL validation failed: comparison `{comparison_id}` has no class."
+            )
+        defined_classes.update(classes)
+
+        operator_value = str(comparison.get("operator", "")).strip()
+        if operator_value not in valid_operators:
+            raise ValueError(
+                f"Strategy DSL validation failed: comparison `{comparison_id}` uses "
+                f"unsupported operator `{operator_value}`."
+            )
+        if "field_a" not in comparison or "field_b" not in comparison:
+            raise ValueError(
+                f"Strategy DSL validation failed: comparison `{comparison_id}` requires "
+                "`field_a` and `field_b`."
+            )
+
+    for action_name in ("entry_if", "pause_if", "exit_if"):
+        groups = _normalize_action_groups(strategy.get(action_name, []))
+        for group in groups:
+            for clause in group:
+                try:
+                    classes, *_ = _parse_clause(clause)
+                except ValueError as exc:
+                    raise ValueError(
+                        f"Strategy DSL validation failed in `{action_name}`: {exc}"
+                    ) from exc
+                missing_classes = sorted(set(classes) - defined_classes)
+                if missing_classes:
+                    raise ValueError(
+                        f"Strategy DSL validation failed: `{action_name}` references undefined "
+                        f"class(es) {', '.join(missing_classes)}. Defined classes are "
+                        f"{', '.join(sorted(defined_classes))}. Comparison IDs are not class IDs."
+                    )
+
+    if not _normalize_action_groups(strategy.get("entry_if", [])):
+        raise ValueError("Strategy DSL validation failed: at least one `entry_if` clause is required.")
+
+    return strategy
+
+
 def eval_actions(
     all_data_df: pd.DataFrame,
     result,
@@ -1940,7 +2151,7 @@ import pandas as pd
 
 # ============================================================
 def build_backtest_inputs(strategy_payload):
-    strategy = parse_strategy_payload(strategy_payload)
+    strategy = validate_strategy_contract(strategy_payload)
     results_df = strategy_to_results_df(strategy)
     expressions = collect_strategy_expression_strings(results_df, strategy)
     extracted_contents = extract_innermost_parentheses_from_strings(expressions)
@@ -1956,6 +2167,9 @@ def build_backtest_inputs(strategy_payload):
     all_data_df = calc_kalman_price(all_data_df)
     all_data_df = calculate_indicators(all_data_df, indicators_for_calculation)
     all_data_df = calculate_indicators_without_lookback(all_data_df, indicators_without_lookback)
+    if strategy.get("features"):
+        from price_action_features import compile_features
+        all_data_df = compile_features(all_data_df, strategy["features"])
     all_data_df = append_numeric_fields_to_all_data(all_data_df, results_df)
     all_data_df = append_comparison_booleans(all_data_df, results_df)
     all_data_df = append_class_booleans(all_data_df, results_df)
@@ -2618,9 +2832,54 @@ def run_backtest(
     )
 
     price = df[resolved_price_col].to_numpy(dtype=float)
-    entry_allowed = df["entry_allowed"].to_numpy(dtype=bool)
-    pause_allowed = df["pause_allowed"].to_numpy(dtype=bool)
-    exit_allowed = df["exit_allowed"].to_numpy(dtype=bool)
+    fill_price_col = _derive_price_col(resolved_price_col, "open")
+    if fill_price_col not in df.columns:
+        fill_price_col = resolved_price_col
+    fill_price = pd.to_numeric(df[fill_price_col], errors="coerce").to_numpy(dtype=float)
+
+    if resolved_price_col.endswith("_close_kalman"):
+        execution_market_prefix = resolved_price_col[:-len("_close_kalman")]
+    elif resolved_price_col.endswith("_close"):
+        execution_market_prefix = resolved_price_col[:-len("_close")]
+    else:
+        execution_market_prefix = resolved_price_col.rsplit("_", 1)[0]
+    execution_interval = execution_market_prefix.split("_", 1)[0]
+    availability_col = f"{execution_market_prefix}__bar_available"
+    execution_bar_mask = (
+        df[availability_col].fillna(False).to_numpy(dtype=bool)
+        if availability_col in df.columns
+        else np.ones(len(df), dtype=bool)
+    )
+
+    def schedule_on_future_execution_bar(signal_series: pd.Series) -> np.ndarray:
+        """
+        Map each completed-bar signal to the first traded-market bar whose open
+        occurs after the information timestamp. Never use a forward-filled open.
+        """
+        scheduled = np.zeros(len(df), dtype=bool)
+        execution_positions = np.flatnonzero(execution_bar_mask)
+        if len(execution_positions) == 0:
+            return scheduled
+
+        signal_positions = np.flatnonzero(signal_series.fillna(False).to_numpy(dtype=bool))
+        if isinstance(df.index, pd.DatetimeIndex):
+            duration = _bar_duration_offset(execution_interval)
+            execution_times = df.index[execution_positions]
+            for signal_i in signal_positions:
+                earliest_fill_time = df.index[signal_i] + duration
+                target_offset = int(execution_times.searchsorted(earliest_fill_time, side="left"))
+                if target_offset < len(execution_positions):
+                    scheduled[execution_positions[target_offset]] = True
+        else:
+            for signal_i in signal_positions:
+                target_offset = int(np.searchsorted(execution_positions, signal_i + 1, side="left"))
+                if target_offset < len(execution_positions):
+                    scheduled[execution_positions[target_offset]] = True
+        return scheduled
+
+    entry_allowed = schedule_on_future_execution_bar(df["entry_allowed"])
+    pause_allowed = schedule_on_future_execution_bar(df["pause_allowed"])
+    exit_allowed = schedule_on_future_execution_bar(df["exit_allowed"])
 
     cash = float(START_EQUITY)
     realized_pnl = 0.0
@@ -2724,13 +2983,13 @@ def run_backtest(
             "open_trades": open_trade_snapshots,
         }
 
-    def close_all(i: int, reason: str):
+    def close_all(i: int, reason: str, *, raw_fill_price: float | None = None):
         nonlocal cash, realized_pnl, open_trades, setup_active, setup_entry_i, setup_trade_count
 
         if not open_trades:
             return
 
-        exit_raw = float(price[i])
+        exit_raw = float(price[i]) if raw_fill_price is None else float(raw_fill_price)
         exit_px = apply_fill_price(exit_raw, "sell")
 
         for tr in open_trades:
@@ -2768,7 +3027,9 @@ def run_backtest(
         if len(open_trades) >= int(MAX_OPEN_TRADES):
             return False
 
-        entry_raw = float(price[i])
+        entry_raw = float(fill_price[i])
+        if not np.isfinite(entry_raw):
+            return False
         entry_px = apply_fill_price(entry_raw, "buy")
 
         if risk_management["has_stop_loss_override"]:
@@ -2958,6 +3219,47 @@ def run_backtest(
             "rt_setup_active": bool(setup_active),
             "rt_setup_entry_index": int(setup_entry_i) if setup_entry_i is not None else -1,
         }
+        decision_i = None
+        if i > 0:
+            if isinstance(df.index, pd.DatetimeIndex):
+                current_bar_open_time = df.index[i] - _bar_duration_offset(execution_interval)
+                candidate_i = int(df.index.searchsorted(current_bar_open_time, side="right")) - 1
+                if 0 <= candidate_i < i:
+                    decision_i = candidate_i
+            else:
+                decision_i = i - 1
+        decision_row = df.iloc[decision_i] if decision_i is not None else None
+        decision_runtime_state = None
+        if decision_i is not None:
+            decision_mark = float(price[decision_i])
+            decision_open_pnl = calc_open_pnl(decision_mark)
+            decision_used_margin = calc_used_margin(decision_mark)
+            decision_equity = cash + decision_open_pnl
+            decision_avg_entry = avg_entry_price()
+            decision_runtime_state = {
+                "rt_equity": float(decision_equity),
+                "rt_cash": float(cash),
+                "rt_used_margin": float(decision_used_margin),
+                "rt_free_margin": float(decision_equity - decision_used_margin),
+                "rt_margin_level": (
+                    np.inf
+                    if decision_used_margin <= 0
+                    else float(decision_equity / decision_used_margin)
+                ),
+                "rt_open_trades": int(len(open_trades)),
+                "rt_open_pnl": float(decision_open_pnl),
+                "rt_realized_pnl": float(realized_pnl),
+                "rt_avg_entry_price": (
+                    float(decision_avg_entry) if decision_avg_entry is not None else np.nan
+                ),
+                "rt_bars_since_setup_entry": (
+                    float(decision_i - setup_entry_i)
+                    if setup_active and setup_entry_i is not None
+                    else np.nan
+                ),
+                "rt_setup_active": bool(setup_active),
+                "rt_setup_entry_index": int(setup_entry_i) if setup_entry_i is not None else -1,
+            }
 
         if (not halted) and (dd_pct >= max_drawdown_pct):
             close_all(i, reason="FORCED_MAX_DRAWDOWN")
@@ -2970,12 +3272,20 @@ def run_backtest(
             continue
 
         active_exit_signal = False
-        if open_trades and has_runtime_exit:
-            active_exit_signal = eval_active_condition_action(active_conditions, "exit", row, runtime_state)
+        if open_trades and has_runtime_exit and execution_bar_mask[i] and decision_row is not None:
+            active_exit_signal = eval_active_condition_action(
+                active_conditions,
+                "exit",
+                decision_row,
+                decision_runtime_state,
+            )
 
         if open_trades and (exit_allowed[i] or active_exit_signal):
             reason = "ACTIVE_EXIT_SIGNAL" if active_exit_signal and not exit_allowed[i] else "EXIT_SIGNAL"
-            close_all(i, reason=reason)
+            strategy_exit_raw = float(fill_price[i])
+            if not np.isfinite(strategy_exit_raw):
+                strategy_exit_raw = float(price[i])
+            close_all(i, reason=reason, raw_fill_price=strategy_exit_raw)
             continue
 
         trig = update_trailing_and_check_exit(mark_px)
@@ -2988,15 +3298,33 @@ def run_backtest(
         if period_halt_active:
             continue
 
-        if has_runtime_buy and open_trades and setup_trade_count < int(MAX_TRADES_PER_SETUP):
-            if eval_active_condition_action(active_conditions, "buy", row, runtime_state):
+        if (
+            has_runtime_buy
+            and open_trades
+            and execution_bar_mask[i]
+            and decision_row is not None
+            and setup_trade_count < int(MAX_TRADES_PER_SETUP)
+        ):
+            if eval_active_condition_action(
+                active_conditions,
+                "buy",
+                decision_row,
+                decision_runtime_state,
+            ):
                 _ = try_open_trade(i, reason="ACTIVE_CONDITION_BUY")
-        elif use_legacy_active_scalein and open_trades and setup_active and setup_entry_i is not None:
+        elif (
+            use_legacy_active_scalein
+            and execution_bar_mask[i]
+            and decision_i is not None
+            and open_trades
+            and setup_active
+            and setup_entry_i is not None
+        ):
             bars_since = i - setup_entry_i
             if (
                 avg_entry is not None
                 and bars_since <= int(ACTIVE_WINDOW_BARS)
-                and mark_px <= (avg_entry - float(ACTIVE_PRICE_DISCOUNT))
+                and float(price[decision_i]) <= (avg_entry - float(ACTIVE_PRICE_DISCOUNT))
                 and setup_trade_count < int(MAX_TRADES_PER_SETUP)
             ):
                 _ = try_open_trade(i, reason="ACTIVE_SCALE_IN")
