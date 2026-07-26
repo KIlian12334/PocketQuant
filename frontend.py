@@ -4123,6 +4123,34 @@ def render_research_workspace() -> None:
         st.rerun()
 
 
+def render_saved_backtest_summary(summary: dict) -> None:
+    metrics = summary.get("metrics")
+    if not isinstance(metrics, dict):
+        return
+
+    st.caption("Saved backtest result")
+    return_value = metrics.get("total_return_pct")
+    drawdown_value = metrics.get("max_drawdown_pct")
+    trades_value = metrics.get("total_trades")
+    metric_columns = st.columns(3)
+    metric_columns[0].metric(
+        "Return",
+        f"{float(return_value):.2f}%" if return_value is not None else "n/a",
+    )
+    metric_columns[1].metric(
+        "Drawdown",
+        f"{float(drawdown_value):.2f}%" if drawdown_value is not None else "n/a",
+    )
+    metric_columns[2].metric(
+        "Trades",
+        str(int(trades_value)) if trades_value is not None else "n/a",
+    )
+    st.caption(
+        "The compact result and exact DSL were restored from Google Cloud. "
+        "Run the DSL again to rebuild charts and the full candle-level audit."
+    )
+
+
 def render_natural_language_chat_workspace():
     chat = _active_nl_chat()
 
@@ -4185,12 +4213,15 @@ def render_natural_language_chat_workspace():
                     st.markdown(content)
                 strategy_json = message.get("strategy_json")
                 message_backtest_state = message.get("backtest_state")
+                saved_backtest_summary = message.get("backtest_summary")
                 if isinstance(strategy_json, dict) and not isinstance(message_backtest_state, dict):
                     with st.expander("Strategy DSL", expanded=False):
                         st.code(pretty_json(strategy_json), language="json")
                 if isinstance(message_backtest_state, dict):
                     has_message_backtests = True
                     render_backtest_results(message_backtest_state, chat_mode=True)
+                elif isinstance(saved_backtest_summary, dict):
+                    render_saved_backtest_summary(saved_backtest_summary)
 
         chat_backtest_state = chat.get("last_backtest_state")
         if chat_backtest_state is not None and not has_message_backtests:
