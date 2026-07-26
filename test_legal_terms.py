@@ -38,6 +38,9 @@ def test_terms_cover_subscription_scope_and_consumer_information():
     assert "Muster-Widerrufsformular" in content
     assert "app.link.com" in content
     assert "Example Operator" in content
+    assert "als alleinige Grundlage einer realen Anlageentscheidung" in content
+    assert "Für die Haftung gelten die gesetzlichen Vorschriften." in content
+    assert "Bei leicht fahrlässiger Verletzung" not in content
 
 
 def test_public_legal_urls_are_stable_and_public():

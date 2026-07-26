@@ -161,8 +161,16 @@ Simulationen.
 Backtests können insbesondere wegen Datenfehlern, Modellannahmen,
 Ausführungslogik, Gebühren, Slippage, Liquidität oder Überanpassung falsch oder
 irreführend sein. Vergangene Ergebnisse erlauben keine verlässliche Aussage über
-künftige Ergebnisse. Nutzer treffen keine realen Anlageentscheidungen allein
-auf Grundlage der Software.
+künftige Ergebnisse.
+
+Die Software ist nicht dafür bestimmt, Ergebnisse ungeprüft in reale
+Finanztransaktionen zu übertragen. Nutzer müssen Daten, Strategiecode,
+Ausführungsannahmen und Resultate eigenständig prüfen. PocketQuant darf nicht
+als alleinige Grundlage einer realen Anlageentscheidung verwendet werden. Wer
+außerhalb der Software reale Finanztransaktionen veranlasst, handelt in eigener
+Verantwortung und trägt die damit verbundenen Markt-, Liquiditäts- und
+Verlustrisiken. PocketQuant übernimmt keine Garantie für ein bestimmtes
+finanzielles Ergebnis oder die Eignung einer Simulation für einen realen Zweck.
 
 ## 4. Registrierung und Nutzerkonto
 
@@ -261,15 +269,13 @@ rechtswidrige Inhalte sowie die Weitergabe oder kommerzielle Vervielfältigung
 proprietärer Softwarebestandteile. Rechte an eigenen Strategiebeschreibungen
 verbleiben beim Nutzer, soweit keine Rechte Dritter entgegenstehen.
 
-## 12. Haftung
+## 12. Gesetzliche Haftung
 
-Wir haften unbeschränkt bei Vorsatz und grober Fahrlässigkeit, bei Verletzung von
-Leben, Körper oder Gesundheit, nach dem Produkthaftungsgesetz sowie im Umfang
-einer übernommenen Garantie. Bei leicht fahrlässiger Verletzung einer
-wesentlichen Vertragspflicht ist die Haftung auf den vertragstypischen,
-vorhersehbaren Schaden begrenzt. Im Übrigen ist die Haftung für leichte
-Fahrlässigkeit ausgeschlossen. Zwingende gesetzliche Haftung und gesetzliche
-Mängelrechte bleiben unberührt.
+Für die Haftung gelten die gesetzlichen Vorschriften. Die in Ziffer 3
+beschriebenen Grenzen des Vertragsgegenstands, die Pflicht zur eigenständigen
+Prüfung und der rein technische Simulationszweck bleiben dabei maßgeblich.
+Zwingende gesetzliche Haftung und gesetzliche Mängelrechte werden durch diese
+Nutzungsbedingungen nicht ausgeschlossen.
 
 ## 13. Datenschutz
 
