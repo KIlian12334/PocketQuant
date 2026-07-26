@@ -23,6 +23,7 @@ import auth_service
 import billing_service
 import cloud_persistence
 import dsl_editor_assistant
+import legal_terms
 from backtest_evaluation import (
     DEFAULT_CALIBRATION_PERCENT,
     DEFAULT_TEST_WINDOW,
@@ -277,6 +278,83 @@ DEFAULT_PORTFOLIO_NAMES = ("Core", "Momentum", "Mean Reversion")
 st.set_page_config(page_title="PocketQuant Backtester", layout="wide")
 
 
+def _legal_links() -> None:
+    urls = legal_terms.public_legal_urls(billing_service.public_app_url())
+    terms_col, privacy_col, imprint_col = st.columns(3)
+    with terms_col:
+        st.link_button(
+            "Nutzungsbedingungen",
+            urls["terms"],
+            use_container_width=True,
+        )
+    with privacy_col:
+        st.link_button(
+            "Datenschutz",
+            urls["privacy"],
+            use_container_width=True,
+        )
+    with imprint_col:
+        st.link_button(
+            "Impressum",
+            urls["imprint"],
+            use_container_width=True,
+        )
+
+
+def _render_public_legal_page() -> None:
+    mode = str(st.query_params.get("legal", "")).strip().lower()
+    if mode not in legal_terms.LEGAL_PAGE_MODES:
+        return
+
+    profile = legal_terms.load_legal_profile()
+    if st.button("← Zurück zu PocketQuant", key="legal_back"):
+        st.query_params.clear()
+        st.rerun()
+
+    if not legal_terms.legal_profile_is_complete(profile):
+        st.title("Rechtliche Informationen")
+        st.error(
+            "Die Anbieterangaben sind noch nicht vollständig konfiguriert. "
+            "Der kostenpflichtige Checkout bleibt deshalb gesperrt."
+        )
+        st.stop()
+
+    if mode == "terms":
+        content = legal_terms.terms_markdown(profile)
+        st.markdown(content)
+        st.download_button(
+            "Nutzungsbedingungen herunterladen",
+            data=content.encode("utf-8"),
+            file_name="PocketQuant-Nutzungsbedingungen.md",
+            mime="text/markdown",
+            key="download_terms",
+        )
+        cancel_col, withdrawal_col = st.columns(2)
+        with cancel_col:
+            st.link_button(
+                "Verträge hier kündigen",
+                "https://app.link.com/",
+                use_container_width=True,
+            )
+        with withdrawal_col:
+            st.link_button(
+                "Vertrag widerrufen",
+                "https://support.link.com/topics/sold-through-link",
+                use_container_width=True,
+            )
+    elif mode == "privacy":
+        st.markdown(legal_terms.privacy_markdown(profile))
+    else:
+        st.markdown(legal_terms.imprint_markdown(profile))
+
+    st.divider()
+    _legal_links()
+    st.stop()
+
+
+_render_public_legal_page()
+
+
 def _current_billing_state(*, force: bool = False) -> dict:
     uid = str(st.session_state.get("auth_uid", "")).strip()
     if not uid:
@@ -362,6 +440,7 @@ def render_access_gate():
 
     st.title("PocketQuant Beta")
     st.caption("Sign in to keep chats and DSL projects available on every device.")
+    _legal_links()
 
     if not authenticated:
         auth_result = firebase_auth_component(
@@ -428,12 +507,43 @@ def render_access_gate():
         "projects and backtesting. The Live Terminal and live deployment are not "
         "included and remain technically blocked for subscription accounts."
     )
+    legal_profile = legal_terms.load_legal_profile()
+    legal_ready = legal_terms.legal_profile_is_complete(legal_profile)
+    if legal_ready:
+        with st.expander(
+            "Preis, Laufzeit, Leistungsumfang und Widerruf",
+            expanded=True,
+        ):
+            st.markdown(legal_terms.precontract_markdown(legal_profile))
+        accepted_terms = st.checkbox(
+            "Ich habe die Nutzungsbedingungen und die Widerrufsbelehrung "
+            "gelesen und akzeptiere sie.",
+            key="checkout_terms_accepted",
+        )
+        requested_early_access = st.checkbox(
+            "Ich verlange ausdrücklich, dass PocketQuant mir den digitalen "
+            "Zugang bereits vor Ablauf der 14-tägigen Widerrufsfrist bereitstellt. "
+            "Mir ist bekannt, dass bei einem Widerruf ein anteiliger Betrag für "
+            "bereits erbrachte Leistungen anfallen kann.",
+            key="checkout_early_access_requested",
+        )
+    else:
+        accepted_terms = False
+        requested_early_access = False
+        st.error(
+            "Der kostenpflichtige Checkout ist gesperrt, bis die vollständigen "
+            "öffentlichen Anbieterangaben hinterlegt sind."
+        )
     subscription_status = str(billing_state.get("status", "")).strip().lower()
     if subscription_status:
         st.caption(f"Stripe subscription status: `{subscription_status}`")
 
     checkout_url = str(st.session_state.get("_billing_checkout_url", "")).strip()
-    if billing_service.checkout_available():
+    checkout_authorized = legal_ready and accepted_terms and requested_early_access
+    if not checkout_authorized:
+        checkout_url = ""
+        st.session_state.pop("_billing_checkout_url", None)
+    if billing_service.checkout_available() and legal_ready:
         if subscription_status in {"past_due", "unpaid", "paused", "trialing"}:
             st.warning(
                 "This subscription needs attention. Use the Stripe billing portal; "
@@ -445,6 +555,7 @@ def render_access_gate():
             type="primary",
             key="create_stripe_checkout",
             use_container_width=True,
+            disabled=not checkout_authorized,
         ):
             try:
                 checkout_url = billing_service.create_checkout_session(
@@ -463,7 +574,7 @@ def render_access_gate():
                 use_container_width=True,
                 type="primary",
             )
-    else:
+    elif legal_ready:
         st.info("Subscription checkout is being configured.")
 
     action_col, account_col = st.columns(2)
