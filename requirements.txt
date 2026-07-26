@@ -8,3 +8,6 @@ yfinance
 openai
 requests
 websockets
+google-cloud-firestore
+google-auth
+protobuf>=6.33.5,<7

@@ -1,0 +1,329 @@
+"""Firestore-backed persistence for PocketQuant beta workspaces.
+
+The application deliberately stores compact, reconstructable UI state instead of
+raw backtest dataframes.  Large numerical results remain downloadable during the
+active session; chats, generated DSL, projects, preferences, and course progress
+survive Cloud Run revisions and browser changes.
+"""
+
+from __future__ import annotations
+
+import copy
+from datetime import datetime, timezone
+import hashlib
+import json
+import os
+import re
+from typing import Any
+
+
+PROFILE_COLLECTION = "pocketquant_beta_profiles"
+STATE_VERSION = 1
+
+PREFERENCE_KEYS = (
+    "active_nl_chat_id",
+    "active_research_chat_id",
+    "active_dsl_project_id",
+    "education_completed_ids",
+    "education_chapter_id",
+    "selected_llm_model",
+    "selected_reasoning_effort",
+    "strategy_capability_mode",
+    "selected_editor_theme",
+    "selected_prompt_theme",
+    "calibration_enabled",
+    "calibration_percent",
+    "test_window_percent",
+    "workspace_mode",
+)
+
+
+def normalize_profile_name(value: str) -> str:
+    return " ".join(str(value or "").strip().split())
+
+
+def validate_profile_name(value: str) -> str:
+    name = normalize_profile_name(value)
+    if len(name) < 3:
+        raise ValueError("Profile name must contain at least 3 characters.")
+    if len(name) > 64:
+        raise ValueError("Profile name may contain at most 64 characters.")
+    if not re.search(r"[A-Za-z0-9]", name):
+        raise ValueError("Profile name must contain a letter or number.")
+    return name
+
+
+def profile_document_id(profile_name: str) -> str:
+    normalized = validate_profile_name(profile_name).casefold()
+    return hashlib.sha256(normalized.encode("utf-8")).hexdigest()[:32]
+
+
+def profile_document_id_from_uid(uid: str) -> str:
+    """Return a non-guessable Firestore document ID for a verified Firebase UID."""
+
+    normalized = str(uid or "").strip()
+    if not normalized:
+        raise ValueError("A verified Firebase user ID is required.")
+    return hashlib.sha256(f"firebase:{normalized}".encode("utf-8")).hexdigest()[:40]
+
+
+def _json_safe(value: Any) -> Any:
+    if value is None or isinstance(value, (str, int, float, bool)):
+        return value
+    if isinstance(value, dict):
+        return {
+            str(key): _json_safe(nested)
+            for key, nested in value.items()
+        }
+    if isinstance(value, (list, tuple, set)):
+        return [_json_safe(item) for item in value]
+    if hasattr(value, "item"):
+        try:
+            return _json_safe(value.item())
+        except (TypeError, ValueError):
+            pass
+    if isinstance(value, datetime):
+        return value.astimezone(timezone.utc).isoformat()
+    return str(value)
+
+
+def _compact_backtest(backtest_state: Any) -> dict | None:
+    if not isinstance(backtest_state, dict):
+        return None
+    compact = {
+        "run_id": backtest_state.get("run_id"),
+        "input_mode": backtest_state.get("input_mode"),
+        "strategy": copy.deepcopy(backtest_state.get("strategy")),
+        "metrics": copy.deepcopy(backtest_state.get("metrics")),
+        "evaluation": copy.deepcopy(backtest_state.get("evaluation")),
+    }
+    return _json_safe({key: value for key, value in compact.items() if value is not None})
+
+
+def _compact_research_result(result: Any) -> dict | None:
+    if not isinstance(result, dict):
+        return None
+    compact = {
+        "answer": result.get("answer", ""),
+        "research": copy.deepcopy(result.get("research")),
+        "rows": result.get("rows", 0),
+        "narration": copy.deepcopy(result.get("narration")),
+        "narration_error": result.get("narration_error", ""),
+        # Evidence dataframes can be very large. The exact DSL and deterministic
+        # textual audit remain available after reload; tables stay session-local.
+        "studies": [],
+    }
+    return _json_safe(compact)
+
+
+def compact_nl_chat(chat: dict, order_index: int = 0) -> dict:
+    messages = []
+    for message in chat.get("messages", []):
+        if not isinstance(message, dict):
+            continue
+        compact = {
+            key: copy.deepcopy(message.get(key))
+            for key in ("role", "content", "created_at", "strategy_json")
+            if message.get(key) is not None
+        }
+        backtest = _compact_backtest(message.get("backtest_state"))
+        if backtest:
+            compact["backtest_summary"] = backtest
+        messages.append(_json_safe(compact))
+    return {
+        "id": str(chat.get("id", "")),
+        "title": str(chat.get("title", "New strategy chat")),
+        "created_at": str(chat.get("created_at", "")),
+        "messages": messages,
+        "order_index": int(order_index),
+    }
+
+
+def compact_research_chat(chat: dict, order_index: int = 0) -> dict:
+    messages = []
+    for message in chat.get("messages", []):
+        if not isinstance(message, dict):
+            continue
+        compact = {
+            key: copy.deepcopy(message.get(key))
+            for key in ("role", "content", "created_at", "research_dsl")
+            if message.get(key) is not None
+        }
+        result = _compact_research_result(message.get("research_result"))
+        if result:
+            compact["research_result"] = result
+        messages.append(_json_safe(compact))
+    return {
+        "id": str(chat.get("id", "")),
+        "title": str(chat.get("title", "New research question")),
+        "created_at": str(chat.get("created_at", "")),
+        "messages": messages,
+        "order_index": int(order_index),
+    }
+
+
+def compact_dsl_project(project: dict, order_index: int = 0) -> dict:
+    return _json_safe(
+        {
+            "id": str(project.get("id", "")),
+            "title": str(project.get("title", "Untitled strategy")),
+            "code": str(project.get("code", "")),
+            "copilot_messages": copy.deepcopy(project.get("copilot_messages", [])),
+            "created_at": str(project.get("created_at", "")),
+            "order_index": int(order_index),
+        }
+    )
+
+
+def compact_workspace(state: Any) -> dict:
+    get = state.get
+    preferences = {
+        key: _json_safe(get(key))
+        for key in PREFERENCE_KEYS
+        if get(key) is not None
+    }
+    return {
+        "version": STATE_VERSION,
+        "preferences": preferences,
+        "nl_chats": [
+            compact_nl_chat(chat, index)
+            for index, chat in enumerate(get("nl_chats", []))
+            if isinstance(chat, dict) and chat.get("id")
+        ],
+        "research_chats": [
+            compact_research_chat(chat, index)
+            for index, chat in enumerate(get("research_chats", []))
+            if isinstance(chat, dict) and chat.get("id")
+        ],
+        "dsl_projects": [
+            compact_dsl_project(project, index)
+            for index, project in enumerate(get("dsl_projects", []))
+            if isinstance(project, dict) and project.get("id")
+        ],
+    }
+
+
+def workspace_fingerprint(workspace: dict) -> str:
+    encoded = json.dumps(
+        workspace,
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def persistence_enabled() -> bool:
+    explicit = os.getenv("POCKETQUANT_PERSISTENCE_ENABLED")
+    if explicit is not None:
+        return explicit.strip().lower() in {"1", "true", "yes", "on"}
+    return bool(os.getenv("K_SERVICE"))
+
+
+def _firestore_client():
+    from google.cloud import firestore
+
+    project = os.getenv("POCKETQUANT_FIRESTORE_PROJECT") or os.getenv(
+        "GOOGLE_CLOUD_PROJECT"
+    )
+    return firestore.Client(project=project or None)
+
+
+def _profile_reference(client, profile_id: str):
+    return client.collection(PROFILE_COLLECTION).document(profile_id)
+
+
+def _load_documents(profile_ref, collection_name: str) -> list[dict]:
+    documents = []
+    for snapshot in profile_ref.collection(collection_name).stream():
+        value = snapshot.to_dict() or {}
+        value.setdefault("id", snapshot.id)
+        documents.append(value)
+    documents.sort(key=lambda item: int(item.get("order_index", 0)))
+    for document in documents:
+        document.pop("order_index", None)
+    return documents
+
+
+def load_workspace(profile_id: str, client=None) -> dict | None:
+    client = client or _firestore_client()
+    profile_ref = _profile_reference(client, profile_id)
+    profile = profile_ref.get()
+    if not profile.exists:
+        return None
+    preference_snapshot = profile_ref.collection("state").document("preferences").get()
+    preferences = (
+        preference_snapshot.to_dict() or {}
+        if preference_snapshot.exists
+        else {}
+    )
+    preferences.pop("version", None)
+    preferences.pop("updated_at", None)
+    return {
+        "version": STATE_VERSION,
+        "preferences": preferences,
+        "nl_chats": _load_documents(profile_ref, "nl_chats"),
+        "research_chats": _load_documents(profile_ref, "research_chats"),
+        "dsl_projects": _load_documents(profile_ref, "dsl_projects"),
+    }
+
+
+def _replace_collection(batch, collection_ref, documents: list[dict]) -> None:
+    desired_ids = {str(document["id"]) for document in documents}
+    for snapshot in collection_ref.stream():
+        if snapshot.id not in desired_ids:
+            batch.delete(snapshot.reference)
+    for document in documents:
+        payload = copy.deepcopy(document)
+        document_id = str(payload.pop("id"))
+        batch.set(collection_ref.document(document_id), payload)
+
+
+def save_workspace(
+    profile_id: str,
+    identity: dict[str, Any],
+    workspace: dict,
+    client=None,
+) -> None:
+    client = client or _firestore_client()
+    profile_ref = _profile_reference(client, profile_id)
+    batch = client.batch()
+    now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    batch.set(
+        profile_ref,
+        {
+            "display_name": str(identity.get("display_name") or "").strip(),
+            "email": str(identity.get("email") or "").strip(),
+            "auth_provider": str(identity.get("provider") or "").strip(),
+            "version": STATE_VERSION,
+            "updated_at": now,
+        },
+        merge=True,
+    )
+    preferences = copy.deepcopy(workspace.get("preferences", {}))
+    preferences.update({"version": STATE_VERSION, "updated_at": now})
+    batch.set(profile_ref.collection("state").document("preferences"), preferences)
+    _replace_collection(batch, profile_ref.collection("nl_chats"), workspace["nl_chats"])
+    _replace_collection(
+        batch,
+        profile_ref.collection("research_chats"),
+        workspace["research_chats"],
+    )
+    _replace_collection(
+        batch,
+        profile_ref.collection("dsl_projects"),
+        workspace["dsl_projects"],
+    )
+    batch.commit()
+
+
+def apply_workspace_to_state(workspace: dict | None, state: Any) -> None:
+    if not isinstance(workspace, dict):
+        return
+    for key, value in workspace.get("preferences", {}).items():
+        if key in PREFERENCE_KEYS:
+            state[key] = copy.deepcopy(value)
+    for key in ("nl_chats", "research_chats", "dsl_projects"):
+        value = workspace.get(key)
+        if isinstance(value, list) and value:
+            state[key] = copy.deepcopy(value)

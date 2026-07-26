@@ -19,6 +19,8 @@ from streamlit_sortables import sort_items
 
 import coinbase_live
 import coinbase_ws_engine
+import auth_service
+import cloud_persistence
 import dsl_editor_assistant
 from backtest_evaluation import (
     DEFAULT_CALIBRATION_PERCENT,
@@ -51,11 +53,22 @@ DEFAULT_PROMPT = (
     "go long once when rsi goes to normal coming from underbought "
     "use stop loss at 4 percent and a trailing take profit activating at 2 percent"
 )
-ACCESS_GATE_ENABLED = False
+ACCESS_GATE_ENABLED = (
+    os.getenv(
+        "POCKETQUANT_ACCESS_GATE",
+        "true" if os.getenv("K_SERVICE") else "false",
+    ).strip().lower()
+    in {"1", "true", "yes", "on"}
+)
 DEFAULT_BETA_ACCESS_CODE = "betatest731"
 AI_ICON_PATH = Path(__file__).resolve().parent / "assets" / "ai-icon.png"
 USER_ICON_PATH = Path(__file__).resolve().parent / "assets" / "user-icon.png"
 CODE_ICON_PATH = Path(__file__).resolve().parent / "assets" / "code-icon.png"
+AUTH_COMPONENT_PATH = Path(__file__).resolve().parent / "auth_component"
+firebase_auth_component = components.declare_component(
+    "pocketquant_firebase_auth",
+    path=str(AUTH_COMPONENT_PATH),
+)
 
 CAPABILITY_MODE_LABELS = {
     CAPABILITY_NORMAL: "Normal",
@@ -268,25 +281,159 @@ def render_access_gate():
         return
 
     expected_code = os.getenv("POCKETQUANT_ACCESS_CODE", DEFAULT_BETA_ACCESS_CODE)
-    if not expected_code:
-        return
-
-    if st.session_state.get("beta_access_granted"):
+    authenticated = bool(st.session_state.get("auth_uid"))
+    access_granted = not expected_code or bool(
+        st.session_state.get("beta_access_granted")
+    )
+    if authenticated and access_granted:
         return
 
     st.title("PocketQuant Beta")
-    st.caption("Enter the beta access code to continue.")
-    submitted_code = st.text_input("Access code", type="password", key="beta_access_code_input")
-    if st.button("Enter", type="primary", key="beta_access_code_submit"):
-        if submitted_code.strip() == expected_code:
-            st.session_state.beta_access_granted = True
-            st.rerun()
-        else:
-            st.error("Invalid access code.")
+    st.caption("Sign in to keep chats and DSL projects available on every device.")
+
+    if not authenticated:
+        auth_result = firebase_auth_component(
+            firebaseConfig=auth_service.firebase_web_config(),
+            logoutNonce=str(st.session_state.get("auth_logout_nonce", "")),
+            key="firebase_auth_gate",
+            default=None,
+        )
+        if isinstance(auth_result, dict) and auth_result.get("event") == "authenticated":
+            try:
+                identity = auth_service.verify_id_token(auth_result.get("idToken", ""))
+            except Exception:
+                st.error("The sign-in could not be verified. Please try again.")
+            else:
+                st.session_state.auth_uid = identity["uid"]
+                st.session_state.auth_email = identity["email"]
+                st.session_state.auth_display_name = identity["display_name"]
+                st.session_state.auth_provider = identity["provider"]
+                st.session_state.auth_email_verified = identity["email_verified"]
+                st.session_state.auth_expires_at = identity["expires_at"]
+                st.rerun()
+        st.stop()
+
+    identity_label = (
+        st.session_state.get("auth_display_name")
+        or st.session_state.get("auth_email")
+        or "your account"
+    )
+    st.success(f"Signed in as {identity_label}.")
+    if expected_code:
+        submitted_code = st.text_input(
+            "Beta access code",
+            type="password",
+            key="beta_access_code_input",
+        )
+        enter_col, account_col = st.columns(2)
+        with enter_col:
+            if st.button(
+                "Open PocketQuant",
+                type="primary",
+                key="beta_access_code_submit",
+                use_container_width=True,
+            ):
+                if submitted_code.strip() != expected_code:
+                    st.error("Invalid access code.")
+                else:
+                    st.session_state.beta_access_granted = True
+                    st.rerun()
+        with account_col:
+            if st.button(
+                "Use another account",
+                key="beta_change_account",
+                use_container_width=True,
+            ):
+                _sign_out_current_user()
+                st.rerun()
+    else:
+        st.session_state.beta_access_granted = True
+        st.rerun()
     st.stop()
 
 
+def _sign_out_current_user() -> None:
+    for key in (
+        "auth_uid",
+        "auth_email",
+        "auth_display_name",
+        "auth_provider",
+        "auth_email_verified",
+        "auth_expires_at",
+        "beta_access_granted",
+        "_cloud_workspace_loaded",
+        "_cloud_last_saved_fingerprint",
+        "_cloud_last_saved_at",
+        "_cloud_persistence_error",
+    ):
+        st.session_state.pop(key, None)
+    st.session_state.auth_logout_nonce = str(time.time_ns())
+
+
 render_access_gate()
+
+
+def _cloud_profile() -> tuple[str, dict] | None:
+    if not cloud_persistence.persistence_enabled():
+        return None
+    uid = str(st.session_state.get("auth_uid", "")).strip()
+    if not uid:
+        return None
+    profile_id = cloud_persistence.profile_document_id_from_uid(uid)
+    identity = {
+        "display_name": str(
+            st.session_state.get("auth_display_name", "")
+        ).strip(),
+        "email": str(st.session_state.get("auth_email", "")).strip(),
+        "provider": str(st.session_state.get("auth_provider", "")).strip(),
+    }
+    return profile_id, identity
+
+
+def _load_cloud_workspace_once() -> None:
+    profile = _cloud_profile()
+    if profile is None or st.session_state.get("_cloud_workspace_loaded"):
+        return
+    profile_id, _ = profile
+    try:
+        workspace = cloud_persistence.load_workspace(profile_id)
+        cloud_persistence.apply_workspace_to_state(workspace, st.session_state)
+        st.session_state._cloud_workspace_loaded = True
+        if workspace is not None:
+            st.session_state._cloud_last_saved_fingerprint = (
+                cloud_persistence.workspace_fingerprint(workspace)
+            )
+        st.session_state.pop("_cloud_persistence_error", None)
+    except Exception as exc:
+        st.session_state._cloud_workspace_loaded = True
+        st.session_state._cloud_persistence_error = str(exc)
+
+
+def _autosave_cloud_workspace() -> None:
+    profile = _cloud_profile()
+    if profile is None or not st.session_state.get("_cloud_workspace_loaded"):
+        return
+    profile_id, identity = profile
+    try:
+        workspace = cloud_persistence.compact_workspace(st.session_state)
+        fingerprint = cloud_persistence.workspace_fingerprint(workspace)
+        if fingerprint == st.session_state.get("_cloud_last_saved_fingerprint"):
+            return
+        cloud_persistence.save_workspace(
+            profile_id,
+            identity,
+            workspace,
+        )
+        st.session_state._cloud_last_saved_fingerprint = fingerprint
+        st.session_state._cloud_last_saved_at = datetime.now(timezone.utc).strftime(
+            "%H:%M:%S UTC"
+        )
+        st.session_state.pop("_cloud_persistence_error", None)
+    except Exception as exc:
+        st.session_state._cloud_persistence_error = str(exc)
+
+
+_load_cloud_workspace_once()
 st.title("PocketQuant Backtesting Terminal")
 st.markdown(
     """
@@ -5390,6 +5537,7 @@ def render_education_workspace():
 
 
 ensure_editor_state()
+_autosave_cloud_workspace()
 
 pending_education_chapter_id = st.session_state.pop("pending_education_chapter_id", None)
 if pending_education_chapter_id:
@@ -5427,6 +5575,30 @@ if st.session_state.get("chart_suite_open"):
         st.stop()
 
 with st.sidebar:
+    cloud_profile = _cloud_profile()
+    if cloud_profile is not None:
+        account_label = (
+            st.session_state.get("auth_display_name")
+            or st.session_state.get("auth_email")
+            or "Signed-in user"
+        )
+        st.caption(
+            f"Signed in as **{account_label}**"
+        )
+        persistence_error = str(
+            st.session_state.get("_cloud_persistence_error", "")
+        ).strip()
+        if persistence_error:
+            st.warning("Cloud save is temporarily unavailable.")
+        else:
+            saved_at = st.session_state.get("_cloud_last_saved_at")
+            st.caption(f"Saved to Google Cloud{f' · {saved_at}' if saved_at else ''}")
+
+        if st.button("Sign out", key="sidebar_sign_out", use_container_width=True):
+            _autosave_cloud_workspace()
+            _sign_out_current_user()
+            st.rerun()
+
     if app_mode == "Education":
         st.markdown("## PocketQuant Course")
         st.text_input(
@@ -5861,4 +6033,5 @@ if app_mode == "Live Terminal":
     render_live_deployment_queue()
     render_integrated_live_terminal()
 
+_autosave_cloud_workspace()
 st.caption(f"Frontend file: {Path(__file__).name}")

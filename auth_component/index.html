@@ -1,0 +1,196 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <style>
+    :root {
+      color-scheme: light;
+      font-family: Inter, ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      color: #111827;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: transparent; }
+    .auth {
+      width: min(100%, 420px);
+      margin: 0 auto;
+      padding: 2px;
+    }
+    button, input {
+      width: 100%;
+      min-height: 43px;
+      border-radius: 9px;
+      font: inherit;
+    }
+    button {
+      cursor: pointer;
+      border: 1px solid #d1d5db;
+      background: #f3f4f6;
+      color: #111827;
+      font-weight: 650;
+    }
+    button:hover { background: #e5e7eb; }
+    button.primary {
+      border-color: #111827;
+      background: #111827;
+      color: white;
+    }
+    button.primary:hover { background: #000; }
+    input {
+      margin-top: 9px;
+      border: 1px solid #d1d5db;
+      background: white;
+      padding: 0 12px;
+      color: #111827;
+      outline: none;
+    }
+    input:focus { border-color: #6b7280; box-shadow: 0 0 0 3px rgba(17,24,39,.08); }
+    .separator {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      margin: 15px 0 5px;
+      color: #6b7280;
+      font-size: 12px;
+    }
+    .separator::before, .separator::after {
+      content: "";
+      height: 1px;
+      flex: 1;
+      background: #e5e7eb;
+    }
+    .actions { display: grid; grid-template-columns: 1fr 1fr; gap: 9px; margin-top: 10px; }
+    .status { min-height: 20px; margin: 9px 1px 0; font-size: 13px; color: #6b7280; }
+    .status.error { color: #b42318; }
+  </style>
+</head>
+<body>
+  <main class="auth">
+    <button id="google" type="button">Continue with Google</button>
+    <div class="separator">or use email</div>
+    <input id="email" type="email" autocomplete="email" placeholder="Email address" />
+    <input id="password" type="password" autocomplete="current-password" placeholder="Password" />
+    <div class="actions">
+      <button id="signin" class="primary" type="button">Sign in</button>
+      <button id="signup" type="button">Create account</button>
+    </div>
+    <div id="status" class="status" aria-live="polite"></div>
+  </main>
+
+  <script type="module">
+    import { initializeApp, getApps } from "https://www.gstatic.com/firebasejs/10.12.5/firebase-app.js";
+    import {
+      browserLocalPersistence,
+      createUserWithEmailAndPassword,
+      getAuth,
+      GoogleAuthProvider,
+      onAuthStateChanged,
+      setPersistence,
+      signInWithEmailAndPassword,
+      signInWithPopup,
+      signOut
+    } from "https://www.gstatic.com/firebasejs/10.12.5/firebase-auth.js";
+
+    const post = (type, extra = {}) =>
+      window.parent.postMessage({ isStreamlitMessage: true, type, ...extra }, "*");
+    const setHeight = () => post("streamlit:setFrameHeight", { height: 252 });
+    const setValue = value => post("streamlit:setComponentValue", { value });
+    const status = (message, isError = false) => {
+      const node = document.getElementById("status");
+      node.textContent = message || "";
+      node.className = `status${isError ? " error" : ""}`;
+    };
+    const friendlyError = error => {
+      const code = String(error?.code || "");
+      const messages = {
+        "auth/email-already-in-use": "An account already exists for this email.",
+        "auth/invalid-credential": "Email or password is incorrect.",
+        "auth/invalid-email": "Enter a valid email address.",
+        "auth/popup-closed-by-user": "Google sign-in was cancelled.",
+        "auth/weak-password": "Use a password with at least six characters."
+      };
+      return messages[code] || "Sign-in failed. Please try again.";
+    };
+
+    let auth = null;
+    let configuredProject = "";
+    let lastLogoutNonce = localStorage.getItem("pqAuthLogoutNonce") || "";
+
+    async function publishUser(user) {
+      if (!user) return;
+      status("Signed in. Opening PocketQuant…");
+      const idToken = await user.getIdToken(true);
+      setValue({ event: "authenticated", idToken });
+    }
+
+    async function configure(args) {
+      const config = args?.firebaseConfig || {};
+      const project = String(config.projectId || "");
+      if (!project) {
+        status("Authentication is not configured.", true);
+        return;
+      }
+      if (!auth || configuredProject !== project) {
+        const app = getApps().find(item => item.options.projectId === project) || initializeApp(config);
+        auth = getAuth(app);
+        configuredProject = project;
+        await setPersistence(auth, browserLocalPersistence);
+        onAuthStateChanged(auth, user => {
+          if (user) publishUser(user).catch(error => status(friendlyError(error), true));
+        });
+      }
+      const logoutNonce = String(args?.logoutNonce || "");
+      if (logoutNonce && logoutNonce !== lastLogoutNonce) {
+        lastLogoutNonce = logoutNonce;
+        localStorage.setItem("pqAuthLogoutNonce", logoutNonce);
+        await signOut(auth);
+        status("Signed out.");
+      }
+    }
+
+    async function emailAction(create) {
+      const email = document.getElementById("email").value.trim();
+      const password = document.getElementById("password").value;
+      if (!email || !password) {
+        status("Enter your email and password.", true);
+        return;
+      }
+      status(create ? "Creating account…" : "Signing in…");
+      try {
+        const credential = create
+          ? await createUserWithEmailAndPassword(auth, email, password)
+          : await signInWithEmailAndPassword(auth, email, password);
+        await publishUser(credential.user);
+      } catch (error) {
+        status(friendlyError(error), true);
+      }
+    }
+
+    document.getElementById("google").addEventListener("click", async () => {
+      status("Opening Google sign-in…");
+      try {
+        const provider = new GoogleAuthProvider();
+        provider.setCustomParameters({ prompt: "select_account" });
+        const credential = await signInWithPopup(auth, provider);
+        await publishUser(credential.user);
+      } catch (error) {
+        status(friendlyError(error), true);
+      }
+    });
+    document.getElementById("signin").addEventListener("click", () => emailAction(false));
+    document.getElementById("signup").addEventListener("click", () => emailAction(true));
+    document.getElementById("password").addEventListener("keydown", event => {
+      if (event.key === "Enter") emailAction(false);
+    });
+
+    window.addEventListener("message", event => {
+      if (event.data?.type === "streamlit:render") {
+        configure(event.data.args || {}).catch(error => status(friendlyError(error), true));
+        setHeight();
+      }
+    });
+    post("streamlit:componentReady", { apiVersion: 1 });
+    setHeight();
+  </script>
+</body>
+</html>

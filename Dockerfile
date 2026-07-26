@@ -15,6 +15,7 @@ RUN pip install --no-cache-dir -r requirements.txt
 # deployed an old/incomplete application whenever a new module was added.
 COPY *.py ./
 COPY assets ./assets
+COPY auth_component ./auth_component
 
 EXPOSE 8080
 
