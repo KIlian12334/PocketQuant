@@ -11,6 +11,6 @@ websockets
 google-cloud-firestore
 google-auth
 protobuf>=6.33.5,<7
-stripe
+stripe==15.3.0
 flask
 gunicorn

@@ -94,6 +94,8 @@ def test_checkout_is_exact_subscription_and_carries_firebase_identity(monkeypatc
     assert url.startswith("https://checkout.stripe.com/")
     parameters = FakeStripe.CheckoutSession.created[-1]
     assert parameters["mode"] == "subscription"
+    assert parameters["integration_identifier"].startswith("pocketquant_")
+    assert len(parameters["integration_identifier"]) == len("pocketquant_") + 8
     assert parameters["line_items"] == [
         {"price": "price_monthly_699", "quantity": 1}
     ]

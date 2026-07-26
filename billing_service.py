@@ -4,12 +4,15 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 import os
+import secrets
+import string
 from typing import Any
 from urllib.parse import urlencode
 
 import cloud_persistence
 
 
+STRIPE_API_VERSION = "2026-06-24.dahlia"
 BILLING_DOCUMENT = "subscription"
 WEBHOOK_EVENT_COLLECTION = "pocketquant_stripe_webhook_events"
 PAID_ACCESS_STATUS = "active"
@@ -121,6 +124,7 @@ def _stripe_module():
     import stripe
 
     stripe.api_key = stripe_secret_key()
+    stripe.api_version = STRIPE_API_VERSION
     return stripe
 
 
@@ -185,6 +189,10 @@ def create_checkout_session(
     }
     parameters: dict[str, Any] = {
         "mode": "subscription",
+        "integration_identifier": (
+            "pocketquant_"
+            + "".join(secrets.choice(string.ascii_lowercase) for _ in range(8))
+        ),
         "line_items": [{"price": price_id, "quantity": 1}],
         "client_reference_id": normalized_uid,
         "metadata": metadata,
@@ -241,6 +249,7 @@ def subscription_state_from_object(
     *,
     event_id: str,
     event_type: str,
+    event_created: int | None = None,
     livemode: bool,
 ) -> tuple[str, dict[str, Any]]:
     metadata = _object_value(subscription, "metadata", {}) or {}
@@ -270,6 +279,7 @@ def subscription_state_from_object(
         "livemode": bool(livemode),
         "last_event_id": str(event_id),
         "last_event_type": str(event_type),
+        "stripe_event_created": int(event_created or 0),
         "updated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
     }
     return uid, state
@@ -295,12 +305,23 @@ def persist_subscription_state(
     def commit(transaction):
         if event_ref.get(transaction=transaction).exists:
             return False
-        transaction.set(billing_ref, dict(state), merge=True)
+
+        current_snapshot = billing_ref.get(transaction=transaction)
+        current_state = (
+            current_snapshot.to_dict() or {} if current_snapshot.exists else {}
+        )
+        current_created = int(current_state.get("stripe_event_created", 0) or 0)
+        incoming_created = int(state.get("stripe_event_created", 0) or 0)
+        applied = incoming_created >= current_created
+        if applied:
+            transaction.set(billing_ref, dict(state), merge=True)
         transaction.set(
             event_ref,
             {
                 "profile_id": cloud_persistence.profile_document_id_from_uid(uid),
                 "event_type": str(state.get("last_event_type", "")),
+                "stripe_event_created": incoming_created,
+                "applied": applied,
                 "processed_at": datetime.now(timezone.utc).isoformat(
                     timespec="seconds"
                 ),
@@ -314,6 +335,7 @@ def persist_subscription_state(
 def process_verified_stripe_event(event: Any, client=None) -> bool:
     event_id = str(_object_value(event, "id", "") or "").strip()
     event_type = str(_object_value(event, "type", "") or "").strip()
+    event_created = int(_object_value(event, "created", 0) or 0)
     livemode = bool(_object_value(event, "livemode", False))
     data_object = _object_value(_object_value(event, "data", {}), "object", {}) or {}
     if not event_id:
@@ -344,6 +366,7 @@ def process_verified_stripe_event(event: Any, client=None) -> bool:
         subscription,
         event_id=event_id,
         event_type=event_type,
+        event_created=event_created,
         livemode=livemode,
     )
     return persist_subscription_state(
