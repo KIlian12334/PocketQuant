@@ -248,6 +248,23 @@ def _normalize(values: pd.Series, normalizer: pd.Series | None) -> pd.Series:
     return values if normalizer is None else values / normalizer
 
 
+def _event_mask(source: pd.Series, mode: str, value: float = 1.0) -> pd.Series:
+    """Return a causal Boolean mask for a numerical event representation."""
+    finite = source.notna() & np.isfinite(source)
+    if mode == "finite":
+        return finite
+    if mode == "positive":
+        return finite & (source > value)
+    if mode == "equals":
+        return finite & np.isclose(source, value)
+    if mode == "rising_edge":
+        condition = finite & np.isclose(source, value)
+        return condition & ~condition.shift(1, fill_value=False)
+    raise ValueError(
+        "Event mode must be `finite`, `positive`, `equals`, or `rising_edge`."
+    )
+
+
 def _rolling_regression(source: pd.Series, lookback: int) -> tuple[pd.Series, pd.Series, pd.Series]:
     values = source.to_numpy(dtype=float)
     fitted = np.full(len(values), np.nan)
@@ -298,6 +315,105 @@ def feature_true_range(df, a):
 @register_feature("atr", "Causal rolling average true range.")
 def feature_atr(df, a):
     return feature_true_range(df, a).rolling(_integer(a, "lookback", 14), min_periods=_integer(a, "lookback", 14)).mean()
+
+
+@register_feature(
+    "linear_transform",
+    "Candle-by-candle linear transformation of another numerical feature, with optional bounds.",
+)
+def feature_linear_transform(df, a):
+    source = _series(df, a, "source")
+    multiplier = _number(a, "multiplier", 1.0)
+    offset = _number(a, "offset", 0.0)
+    out = source * multiplier + offset
+    minimum = _number(a, "minimum") if "minimum" in a and a.get("minimum") is not None else None
+    maximum = _number(a, "maximum") if "maximum" in a and a.get("maximum") is not None else None
+    if minimum is not None and maximum is not None and minimum > maximum:
+        raise ValueError("Feature parameter `minimum` may not exceed `maximum`.")
+    return out.clip(lower=minimum, upper=maximum)
+
+
+@register_feature(
+    "observation_statistic",
+    "Statistic over the latest finite sparse observations, equally weighted regardless of candle spacing.",
+)
+def feature_observation_statistic(df, a):
+    source = _series(df, a, "source")
+    statistic = _text(a, "statistic", "mean")
+    if statistic not in {"mean", "median", "min", "max", "std", "percentile"}:
+        raise ValueError(
+            "observation_statistic statistic must be mean, median, min, max, std, or percentile."
+        )
+    observations = _integer(a, "observations", 10)
+    minimum_observations = _integer(a, "minimum_observations", 1)
+    if minimum_observations > observations:
+        raise ValueError(
+            "observation_statistic minimum_observations may not exceed observations."
+        )
+    percentile = _number(a, "percentile", 50)
+    if not 0 <= percentile <= 100:
+        raise ValueError("observation_statistic percentile must be between 0 and 100.")
+    rounding = _text(a, "rounding", "none")
+    if rounding not in {"none", "floor", "ceil", "nearest"}:
+        raise ValueError(
+            "observation_statistic rounding must be none, floor, ceil, or nearest."
+        )
+    output = _text(a, "output", "value")
+    if output not in {"value", "count", "update"}:
+        raise ValueError("observation_statistic output must be value, count, or update.")
+    minimum = _number(a, "minimum") if "minimum" in a and a.get("minimum") is not None else None
+    maximum = _number(a, "maximum") if "maximum" in a and a.get("maximum") is not None else None
+    if minimum is not None and maximum is not None and minimum > maximum:
+        raise ValueError("Feature parameter `minimum` may not exceed `maximum`.")
+
+    values: list[float] = []
+    held_value = np.nan
+    held_count = 0
+    value_output = np.full(len(df), np.nan)
+    count_output = np.full(len(df), np.nan)
+    update_output = np.full(len(df), np.nan)
+
+    for i, raw_value in enumerate(source):
+        updated = np.isfinite(raw_value)
+        if updated:
+            values.append(float(raw_value))
+            values = values[-observations:]
+            held_count = len(values)
+            if held_count >= minimum_observations:
+                sample = np.asarray(values, dtype=float)
+                if statistic == "mean":
+                    held_value = float(np.mean(sample))
+                elif statistic == "median":
+                    held_value = float(np.median(sample))
+                elif statistic == "min":
+                    held_value = float(np.min(sample))
+                elif statistic == "max":
+                    held_value = float(np.max(sample))
+                elif statistic == "std":
+                    held_value = float(np.std(sample, ddof=0))
+                else:
+                    held_value = float(np.percentile(sample, percentile))
+
+                if rounding == "floor":
+                    held_value = float(np.floor(held_value))
+                elif rounding == "ceil":
+                    held_value = float(np.ceil(held_value))
+                elif rounding == "nearest":
+                    held_value = float(np.floor(held_value + 0.5))
+                held_value = float(np.clip(held_value, minimum, maximum))
+                update_output[i] = held_value
+
+        if np.isfinite(held_value):
+            value_output[i] = held_value
+        if held_count:
+            count_output[i] = float(held_count)
+
+    results = {
+        "value": value_output,
+        "count": count_output,
+        "update": update_output,
+    }
+    return pd.Series(results[output], index=df.index)
 
 
 @register_feature("rolling_min", "Rolling minimum.")
@@ -894,6 +1010,305 @@ def feature_bars_since_cross(df, a):
             age += 1
         if age <= max_age:
             out[i] = age
+    return pd.Series(out, index=df.index)
+
+
+@register_feature(
+    "event_pulse",
+    "Emit a one-candle numerical pulse when a causal observation or transition occurs.",
+)
+def feature_event_pulse(df, a):
+    source = _series(df, a, "source")
+    mode = _text(a, "mode", "finite")
+    mode = {
+        "finite_observation": "finite",
+        "positive_observation": "positive",
+    }.get(mode, mode)
+    value = _number(a, "value", 0 if mode == "positive" else 1)
+    finite = source.notna() & np.isfinite(source)
+    previous_finite = finite.shift(1, fill_value=False)
+
+    if mode in {"finite", "positive", "equals", "rising_edge"}:
+        event = _event_mask(source, mode, value)
+    elif mode == "enter_state":
+        current_state = finite & np.isclose(source, value)
+        previous_state = previous_finite & np.isclose(source.shift(1), value)
+        event = current_state & previous_finite & ~previous_state
+    elif mode == "exit_state":
+        current_state = finite & np.isclose(source, value)
+        previous_state = previous_finite & np.isclose(source.shift(1), value)
+        event = finite & previous_state & ~current_state
+    elif mode in {"cross_above", "cross_below"}:
+        reference = _series(df, a, "reference")
+        valid = finite & reference.notna() & np.isfinite(reference)
+        previous_valid = valid.shift(1, fill_value=False)
+        if mode == "cross_above":
+            event = (
+                valid
+                & previous_valid
+                & (source > reference)
+                & (source.shift(1) <= reference.shift(1))
+            )
+        else:
+            event = (
+                valid
+                & previous_valid
+                & (source < reference)
+                & (source.shift(1) >= reference.shift(1))
+            )
+    elif mode == "becomes_finite":
+        event = finite & ~previous_finite
+    elif mode == "change":
+        event = finite & previous_finite & ~np.isclose(source, source.shift(1))
+    else:
+        raise ValueError(
+            "event_pulse mode must be finite, positive, equals, rising_edge, "
+            "enter_state, exit_state, cross_above, cross_below, "
+            "becomes_finite, or change."
+        )
+
+    return pd.Series(np.where(event, 1.0, np.nan), index=df.index)
+
+
+@register_feature(
+    "event_count",
+    "Count causal events inside a separately bounded or consecutive-boundary episode.",
+)
+def feature_event_count(df, a):
+    event = _series(df, a, "event")
+    event_mode = _text(a, "event_mode", "finite")
+    event_value = _number(a, "event_value", 0 if event_mode == "positive" else 1)
+    counted = _event_mask(event, event_mode, event_value).to_numpy(dtype=bool)
+
+    has_boundary = "boundary_event" in a
+    has_separate_boundary = "start_event" in a or "end_event" in a
+    if has_boundary and has_separate_boundary:
+        raise ValueError(
+            "event_count accepts either `boundary_event` or `start_event` plus "
+            "`end_event`, not both forms."
+        )
+    if not has_boundary and not {"start_event", "end_event"}.issubset(a):
+        raise ValueError(
+            "event_count requires both `start_event` and `end_event` when "
+            "`boundary_event` is not supplied."
+        )
+    if has_boundary:
+        boundary = _series(df, a, "boundary_event")
+        boundary_mode = _text(a, "boundary_mode", "finite")
+        if boundary_mode == "consecutive":
+            boundary_mode = "finite"
+        boundary_value = _number(
+            a, "boundary_value", 0 if boundary_mode == "positive" else 1
+        )
+        boundary_hits = _event_mask(
+            boundary, boundary_mode, boundary_value
+        ).to_numpy(dtype=bool)
+        start_hits = end_hits = None
+    else:
+        start_event = _series(df, a, "start_event")
+        end_event = _series(df, a, "end_event")
+        start_mode = _text(a, "start_mode", "finite")
+        end_mode = _text(a, "end_mode", "finite")
+        start_value = _number(a, "start_value", 0 if start_mode == "positive" else 1)
+        end_value = _number(a, "end_value", 0 if end_mode == "positive" else 1)
+        start_hits = _event_mask(
+            start_event, start_mode, start_value
+        ).to_numpy(dtype=bool)
+        end_hits = _event_mask(
+            end_event, end_mode, end_value
+        ).to_numpy(dtype=bool)
+        boundary_hits = None
+
+    output = _text(a, "output", "completed")
+    if output not in {"completed", "held", "running", "active", "duration"}:
+        raise ValueError(
+            "event_count output must be completed, held, running, active, or duration."
+        )
+    maximum_duration = (
+        _integer(a, "maximum_duration")
+        if "maximum_duration" in a and a.get("maximum_duration") is not None
+        else None
+    )
+    include_start = bool(a.get("include_start", False))
+    include_end = bool(a.get("include_end", False))
+    restart_on_new_start = bool(a.get("restart_on_new_start", True))
+    reopen_on_boundary = bool(a.get("reopen_on_boundary", True))
+
+    completed = np.full(len(df), np.nan)
+    held = np.full(len(df), np.nan)
+    running = np.full(len(df), np.nan)
+    active_output = np.zeros(len(df), dtype=float)
+    duration = np.full(len(df), np.nan)
+    active = False
+    count = 0
+    elapsed = 0
+    last_completed = np.nan
+
+    for i in range(len(df)):
+        count_now = bool(counted[i])
+
+        if has_boundary and boundary_hits[i]:
+            if active:
+                if include_end and count_now:
+                    count += 1
+                completed[i] = float(count)
+                last_completed = float(count)
+                active = bool(reopen_on_boundary)
+                count = 1 if active and include_start and count_now else 0
+                elapsed = 0
+            else:
+                active = True
+                count = 1 if include_start and count_now else 0
+                elapsed = 0
+
+            held[i] = last_completed
+            running[i] = float(count) if active else np.nan
+            active_output[i] = float(active)
+            duration[i] = 0.0 if active else np.nan
+            continue
+
+        if (
+            not has_boundary
+            and start_hits[i]
+            and (not active or restart_on_new_start)
+        ):
+            active = True
+            count = 1 if include_start and count_now else 0
+            elapsed = 0
+            held[i] = last_completed
+            running[i] = float(count)
+            active_output[i] = 1.0
+            duration[i] = 0.0
+            continue
+
+        if not active:
+            held[i] = last_completed
+            continue
+
+        elapsed += 1
+        if maximum_duration is not None and elapsed > maximum_duration:
+            active = False
+            count = 0
+            elapsed = 0
+            held[i] = last_completed
+            continue
+
+        if not has_boundary and end_hits[i]:
+            if include_end and count_now:
+                count += 1
+            completed[i] = float(count)
+            last_completed = float(count)
+            running[i] = float(count)
+            held[i] = last_completed
+            active = False
+            count = 0
+            elapsed = 0
+            continue
+
+        if count_now:
+            count += 1
+        running[i] = float(count)
+        held[i] = last_completed
+        active_output[i] = 1.0
+        duration[i] = float(elapsed)
+
+    results = {
+        "completed": completed,
+        "held": held,
+        "running": running,
+        "active": active_output,
+        "duration": duration,
+    }
+    return pd.Series(results[output], index=df.index)
+
+
+@register_feature(
+    "event_window_extreme",
+    "Freeze the minimum or maximum observed strictly between causal start and end events.",
+)
+def feature_event_window_extreme(df, a):
+    source = _series(df, a, "source")
+    start_event = _series(df, a, "start_event")
+    end_event = _series(df, a, "end_event")
+    operation = _text(a, "operation", "min")
+    if operation not in {"min", "max"}:
+        raise ValueError("Feature parameter `operation` must be `min` or `max`.")
+    maximum_duration = _integer(a, "maximum_duration", 20)
+    event_value = _number(a, "event_value", 0)
+
+    out = np.full(len(df), np.nan)
+    active = False
+    elapsed = 0
+    running_extreme = np.nan
+    frozen_extreme = np.nan
+
+    for i in range(len(df)):
+        start = np.isfinite(start_event.iloc[i]) and start_event.iloc[i] == event_value
+        end = np.isfinite(end_event.iloc[i]) and end_event.iloc[i] == event_value
+
+        if start:
+            # Exclude the start boundary. Recording begins on the next candle.
+            active = True
+            elapsed = 0
+            running_extreme = np.nan
+            frozen_extreme = np.nan
+            continue
+
+        if active:
+            elapsed += 1
+            if end:
+                # Exclude the end boundary and freeze only a timely, non-empty window.
+                frozen_extreme = (
+                    running_extreme
+                    if elapsed <= maximum_duration and np.isfinite(running_extreme)
+                    else np.nan
+                )
+                active = False
+            elif elapsed <= maximum_duration:
+                value = source.iloc[i]
+                if np.isfinite(value):
+                    if not np.isfinite(running_extreme):
+                        running_extreme = float(value)
+                    elif operation == "min":
+                        running_extreme = min(running_extreme, float(value))
+                    else:
+                        running_extreme = max(running_extreme, float(value))
+            else:
+                active = False
+                running_extreme = np.nan
+                frozen_extreme = np.nan
+
+        out[i] = frozen_extreme
+
+    return pd.Series(out, index=df.index)
+
+
+@register_feature(
+    "event_projection",
+    "Freeze a value and per-bar slope at an event, then project that line forward causally.",
+)
+def feature_event_projection(df, a):
+    value = _series(df, a, "value")
+    slope = _series(df, a, "slope")
+    event = _series(df, a, "event")
+    event_value = _number(a, "event_value", 0)
+    maximum_duration = _integer(a, "maximum_duration", 10**9)
+    out = np.full(len(df), np.nan)
+    anchor = frozen_slope = np.nan
+    age = 0
+
+    for i in range(len(df)):
+        triggered = np.isfinite(event.iloc[i]) and event.iloc[i] == event_value
+        if triggered and np.isfinite(value.iloc[i]) and np.isfinite(slope.iloc[i]):
+            anchor = float(value.iloc[i])
+            frozen_slope = float(slope.iloc[i])
+            age = 0
+        elif np.isfinite(anchor):
+            age += 1
+
+        if np.isfinite(anchor) and age <= maximum_duration:
+            out[i] = anchor + frozen_slope * age
+
     return pd.Series(out, index=df.index)
 
 

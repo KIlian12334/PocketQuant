@@ -179,8 +179,10 @@ pnl: "float" profit and loss of the strategy.
 risk management variables, these are also set by the user. they will be enforced automatically, you do never worry about them:
 max_drawdown
 optional:
-max_open_trades: how many trades can be open at once
-max_trades_per_setup:  how many trades to open at the same ocurrence of all entry conditions being true.
+There is no engine-level maximum open-trade count or per-setup trade count.
+Available equity and margin determine whether another simulated trade can open.
+A strategy may optionally set top-level `max_trades_per_setup` to a positive
+integer when the strategy itself deliberately imposes a count cap.
 
 OPTIONAL STRATEGY-LEVEL RISK MANAGEMENT JSON
 
@@ -256,7 +258,7 @@ rt_margin_level
 rt_open_trades
 rt_open_pnl
 rt_realized_pnl
-rt_avg_entry_price          # weighted average entry of open trades (long)
+rt_avg_entry_price          # weighted average entry of open trades
 rt_bars_since_setup_entry   # bars since the setup was entered first
 rt_setup_active             # bool: setup currently active
 rt_setup_entry_index        # int index of the first entry of the setup
@@ -268,6 +270,8 @@ active_conditions:
   exit_if_any: [...]
   exit_if_all: [...]
 Optional: active_conditions are only evaluated if rt_open_trades > 0 (scale-in/out).
+For compatibility the keys are named buy_if_all / buy_if_any, but they add a
+position in the strategy direction: buy for long, sell short for short.
 
 Syntax for active condition clauses (simpler than df conditions):
 - No shifts (no _n-z-ago) for runtime conditions.
@@ -314,15 +318,16 @@ In strategy JSON this is represented as:
   }
 }
 
-Meaning (long):
-- The trade tracks the maximum achieved profit in percent (peak_return_pct) since entry.
-- Trailing activates once peak_return_pct >= n%.
+Meaning (long and short):
+- The trade tracks the maximum favorable return in percent since entry. For a
+  short, falling prices are favorable and rising prices are adverse.
+- Trailing activates once best_return_pct >= n%.
 - At activation (at n%), the stop is set to guarantee z% profit:
   trailing_stop_pct = z%
-- After activation, the stop follows the trade ONLY when the maximum profit increases:
-  For every new peak_return_pct, the stop increases to keep the same gap as at activation:
+- After activation, the stop follows the trade ONLY when the maximum favorable profit increases:
+  For every new best_return_pct, the stop moves to keep the same gap as at activation:
   gap = n% - z%
-  trailing_stop_pct = peak_return_pct - gap
+  trailing_stop_pct = best_return_pct - gap
 - The stop is based on the maximal profit reached, not on each small upward move.
 - k% is an optional fixed take-profit:
   If current_return_pct >= k% at any timestamp, the position is closed immediately (hard TP).
@@ -673,6 +678,11 @@ def collect_strategy_expression_strings(results_df: pd.DataFrame, strategy_paylo
         try:
             from price_action_features import feature_expression_strings
             expressions.extend(feature_expression_strings(strategy.get("features", {})))
+        except ImportError:
+            pass
+        try:
+            from portfolio_engine import portfolio_expression_strings
+            expressions.extend(portfolio_expression_strings(strategy))
         except ImportError:
             pass
 
@@ -1606,11 +1616,19 @@ CMP_OPS = {
     ">": op.gt,
 }
 
-def apply_cross(bool_series: pd.Series) -> pd.Series:
-    """Keep only rising edges (False -> True)."""
+def apply_cross(
+    bool_series: pd.Series,
+    valid_mask: pd.Series | None = None,
+) -> pd.Series:
+    """Keep genuine rising edges between two valid consecutive observations."""
     b = bool_series.fillna(False).astype(bool)
-    prev = b.shift(1).fillna(False)
-    return (b & (~prev))
+    prev = b.shift(1, fill_value=False)
+    crossed = b & (~prev)
+    if valid_mask is None:
+        return crossed
+    valid = valid_mask.fillna(False).astype(bool)
+    previous_valid = valid.shift(1, fill_value=False)
+    return crossed & valid & previous_valid
 
 def apply_lookback_tolerance(base_bool: pd.Series, tol: int) -> pd.Series:
     """
@@ -1682,6 +1700,10 @@ def append_comparison_booleans(
             df[fb_num_col] = fb
 
         # 2) Base comparison (bool per timestamp)
+        valid_comparison = (
+            pd.to_numeric(fa, errors="coerce").notna()
+            & pd.to_numeric(fb, errors="coerce").notna()
+        )
         base = CMP_OPS[op_str](fa, fb)
         base = pd.Series(base, index=df.index).fillna(False).astype(bool)
 
@@ -1693,7 +1715,7 @@ def append_comparison_booleans(
         # 4) cross (optional)
         use_cross = bool(row.get(cross_col, False))
         if use_cross:
-            base = apply_cross(base)
+            base = apply_cross(base, valid_comparison)
 
         # 5) Attach to df
         df[f"{out_prefix}{cid}"] = base
@@ -2006,6 +2028,12 @@ def normalize_strategy_asset_aliases(strategy_payload) -> dict:
 def validate_strategy_contract(strategy_payload) -> dict:
     """Validate structural DSL invariants before fetching data or running a backtest."""
     strategy = normalize_strategy_asset_aliases(strategy_payload)
+    direction = str(strategy.get("direction", "long")).strip().lower()
+    if direction not in {"long", "short"}:
+        raise ValueError(
+            "Strategy DSL validation failed: `direction` must be either `long` or `short`."
+        )
+    strategy["direction"] = direction
     try:
         from price_action_features import validate_features
         validate_features(strategy.get("features", {}))
@@ -2075,6 +2103,26 @@ def validate_strategy_contract(strategy_payload) -> dict:
 
     if not _normalize_action_groups(strategy.get("entry_if", [])):
         raise ValueError("Strategy DSL validation failed: at least one `entry_if` clause is required.")
+
+    if "max_trades_per_setup" in strategy:
+        try:
+            max_trades_per_setup = int(strategy["max_trades_per_setup"])
+        except (TypeError, ValueError) as exc:
+            raise ValueError(
+                "Strategy DSL validation failed: `max_trades_per_setup` must be a positive integer."
+            ) from exc
+        if max_trades_per_setup < 1:
+            raise ValueError(
+                "Strategy DSL validation failed: `max_trades_per_setup` must be a positive integer."
+            )
+        strategy["max_trades_per_setup"] = max_trades_per_setup
+
+    try:
+        from portfolio_engine import validate_portfolio_strategy
+        validate_portfolio_strategy(strategy)
+    except ImportError as exc:
+        if strategy.get("portfolio"):
+            raise RuntimeError("Portfolio execution module is unavailable.") from exc
 
     return strategy
 
@@ -2174,6 +2222,13 @@ def build_backtest_inputs(strategy_payload):
     all_data_df = append_comparison_booleans(all_data_df, results_df)
     all_data_df = append_class_booleans(all_data_df, results_df)
     all_data_df = eval_actions(all_data_df, strategy)
+    if strategy.get("portfolio"):
+        from portfolio_engine import compile_portfolio_signals
+        all_data_df = compile_portfolio_signals(
+            all_data_df,
+            strategy,
+            eval_actions=eval_actions,
+        )
     return strategy, results_df, all_data_df
 
 
@@ -2383,6 +2438,9 @@ def eval_active_condition_action(
 # ============================================================
 DEFAULT_PRICE_COL = "15m_GC=F_close"
 PRICE_COL = DEFAULT_PRICE_COL
+# Reserved external evaluation control. This column is not part of the strategy
+# DSL and is read directly on the execution row (it is never signal-scheduled).
+EVALUATION_PAUSE_COL = "__evaluation_pause"
 
 # Fees / slippage (simple)
 FEE_RATE = 0.0002          # 2 bps per fill
@@ -2392,8 +2450,6 @@ SLIPPAGE_UNITS = 0.0       # e.g. 0.2 for XAU CFDs; 0 for now
 START_EQUITY = 10000.0
 LEVERAGE = 20
 MAX_DRAWDOWN_PCT = 100.0   # peak-to-trough DD in percent
-MAX_OPEN_TRADES = 5
-MAX_TRADES_PER_SETUP = 3
 SAFETY_FACTOR = 0.5        # only use <= 50% of free margin
 MAX_RISK_PER_TRADE = 0.02  # 2% equity risk budget per trade
 
@@ -2719,12 +2775,18 @@ def _derive_price_col(base_col: str, field: str) -> str | None:
     return None
 
 
-def compute_sl_dist_long(
+def compute_sl_dist(
     df: pd.DataFrame,
     i: int,
     entry_price: float,
     price_col: str | None = None,
+    *,
+    direction: str = "long",
 ) -> float:
+    direction = str(direction).strip().lower()
+    if direction not in {"long", "short"}:
+        raise ValueError("direction must be either 'long' or 'short'.")
+
     resolved_price_col = price_col or resolve_execution_price_col(df)
     low_col = _derive_price_col(resolved_price_col, "low")
     high_col = _derive_price_col(resolved_price_col, "high")
@@ -2732,12 +2794,20 @@ def compute_sl_dist_long(
 
     dist_candidates = []
 
-    if low_col in df.columns:
+    structural_col = low_col if direction == "long" else high_col
+    if structural_col in df.columns:
         swing_start = max(0, i - int(SL_SWING_LOOKBACK) + 1)
-        swing_window = pd.to_numeric(df[low_col].iloc[swing_start:i + 1], errors="coerce")
-        swing_low = swing_window.min()
-        if pd.notna(swing_low):
-            dist_candidates.append(float(entry_price - float(swing_low) + float(SL_BUFFER_UNITS)))
+        swing_window = pd.to_numeric(
+            df[structural_col].iloc[swing_start:i + 1],
+            errors="coerce",
+        )
+        structural_price = swing_window.min() if direction == "long" else swing_window.max()
+        if pd.notna(structural_price):
+            if direction == "long":
+                structural_distance = entry_price - float(structural_price)
+            else:
+                structural_distance = float(structural_price) - entry_price
+            dist_candidates.append(float(structural_distance + float(SL_BUFFER_UNITS)))
 
     if high_col in df.columns and low_col in df.columns and close_col in df.columns:
         atr_start = max(0, i - int(SL_ATR_LOOKBACK) + 1)
@@ -2761,12 +2831,40 @@ def compute_sl_dist_long(
     sl_dist = max(finite_candidates) if finite_candidates else float(SL_DEFAULT_DIST)
     return float(np.clip(sl_dist, SL_MIN, SL_MAX))
 
+
+def compute_sl_dist_long(
+    df: pd.DataFrame,
+    i: int,
+    entry_price: float,
+    price_col: str | None = None,
+) -> float:
+    """Backward-compatible wrapper for callers that explicitly request a long stop."""
+    return compute_sl_dist(
+        df,
+        i,
+        entry_price,
+        price_col,
+        direction="long",
+    )
+
 # ============================================================
 # Trade factory
 # ============================================================
-def new_trade(trade_id, entry_i, entry_price, qty, sl_price, tp_price, trailing_cfg, fee_entry):
+def new_trade(
+    trade_id,
+    entry_i,
+    entry_price,
+    qty,
+    sl_price,
+    tp_price,
+    trailing_cfg,
+    fee_entry,
+    *,
+    direction="long",
+):
     return {
         "trade_id": int(trade_id),
+        "direction": str(direction),
         "entry_i": int(entry_i),
         "entry_price": float(entry_price),
         "qty": float(qty),
@@ -2776,7 +2874,8 @@ def new_trade(trade_id, entry_i, entry_price, qty, sl_price, tp_price, trailing_
 
         # Trailing state
         "trailing": trailing_cfg,            # {"n":..,"z":..,"k":..} or None
-        "peak_price": float(entry_price),    # highest mark since entry
+        "best_price": float(entry_price),    # highest long / lowest short mark
+        "peak_price": float(entry_price),    # legacy alias used by older consumers
         "trailing_active": False,
         "trail_stop_price": None,            # updated when active
 
@@ -2797,6 +2896,17 @@ def run_backtest(
     return_state: bool = False,
 ):
     strategy = parse_strategy_payload(strategy_payload) if strategy_payload is not None else {}
+    direction = str(strategy.get("direction", "long")).strip().lower()
+    if direction not in {"long", "short"}:
+        raise ValueError("direction must be either 'long' or 'short'.")
+    direction_sign = 1.0 if direction == "long" else -1.0
+    entry_side = "buy" if direction == "long" else "sell"
+    exit_side = "sell" if direction == "long" else "buy"
+    strategy_max_trades_per_setup = strategy.get("max_trades_per_setup")
+    if strategy_max_trades_per_setup is not None:
+        strategy_max_trades_per_setup = int(strategy_max_trades_per_setup)
+        if strategy_max_trades_per_setup < 1:
+            raise ValueError("max_trades_per_setup must be a positive integer.")
     risk_management = normalize_strategy_risk_management(strategy)
     active_conditions = strategy.get("active_conditions", {}) if isinstance(strategy, dict) else {}
     has_runtime_buy = has_active_condition_groups(active_conditions, "buy")
@@ -2849,6 +2959,11 @@ def run_backtest(
         df[availability_col].fillna(False).to_numpy(dtype=bool)
         if availability_col in df.columns
         else np.ones(len(df), dtype=bool)
+    )
+    evaluation_pause_mask = (
+        df[EVALUATION_PAUSE_COL].fillna(False).to_numpy(dtype=bool)
+        if EVALUATION_PAUSE_COL in df.columns
+        else np.zeros(len(df), dtype=bool)
     )
 
     def schedule_on_future_execution_bar(signal_series: pd.Series) -> np.ndarray:
@@ -2912,7 +3027,13 @@ def run_backtest(
     def calc_open_pnl(mark_price: float) -> float:
         pnl = 0.0
         for tr in open_trades:
-            pnl += (mark_price - tr["entry_price"]) * tr["qty"] * CONTRACT_MULTIPLIER
+            trade_sign = 1.0 if tr.get("direction", "long") == "long" else -1.0
+            pnl += (
+                trade_sign
+                * (mark_price - tr["entry_price"])
+                * tr["qty"]
+                * CONTRACT_MULTIPLIER
+            )
         return float(pnl)
 
     def calc_used_margin(mark_price: float) -> float:
@@ -2946,12 +3067,14 @@ def run_backtest(
             open_trade_snapshots.append(
                 {
                     "trade_id": int(trade["trade_id"]),
+                    "direction": str(trade.get("direction", "long")),
                     "entry_i": int(trade["entry_i"]),
                     "entry_price": float(trade["entry_price"]),
                     "qty": float(trade["qty"]),
                     "sl_price": float(trade["sl_price"]),
                     "tp_price": float(trade["tp_price"]) if trade["tp_price"] is not None else None,
                     "fee_entry": float(trade["fee_entry"]),
+                    "best_price": float(trade.get("best_price", trade["peak_price"])),
                     "peak_price": float(trade["peak_price"]),
                     "trailing_active": bool(trade["trailing_active"]),
                     "trail_stop_price": (
@@ -2979,6 +3102,7 @@ def run_backtest(
             "setup_entry_i": int(setup_entry_i) if setup_entry_i is not None else -1,
             "setup_trade_count": int(setup_trade_count),
             "halted": bool(halted),
+            "direction": direction,
             "price_col": resolved_price_col,
             "open_trades": open_trade_snapshots,
         }
@@ -2990,12 +3114,18 @@ def run_backtest(
             return
 
         exit_raw = float(price[i]) if raw_fill_price is None else float(raw_fill_price)
-        exit_px = apply_fill_price(exit_raw, "sell")
+        exit_px = apply_fill_price(exit_raw, exit_side)
 
         for tr in open_trades:
             notional_exit = tr["qty"] * exit_px * CONTRACT_MULTIPLIER
             fee_exit = fee_from_notional(notional_exit)
-            pnl = (exit_px - tr["entry_price"]) * tr["qty"] * CONTRACT_MULTIPLIER
+            trade_sign = 1.0 if tr.get("direction", "long") == "long" else -1.0
+            pnl = (
+                trade_sign
+                * (exit_px - tr["entry_price"])
+                * tr["qty"]
+                * CONTRACT_MULTIPLIER
+            )
 
             cash += pnl
             cash -= fee_exit
@@ -3003,6 +3133,7 @@ def run_backtest(
 
             closed_trades.append((
                 tr["trade_id"],
+                tr.get("direction", "long"),
                 tr["entry_i"],
                 i,
                 tr["entry_price"],
@@ -3022,30 +3153,45 @@ def run_backtest(
     def try_open_trade(i: int, reason: str) -> bool:
         nonlocal cash, realized_pnl, trade_id_seq, setup_active, setup_entry_i, setup_trade_count
 
-        if halted:
-            return False
-        if len(open_trades) >= int(MAX_OPEN_TRADES):
+        # Calibration/evaluation pauses are execution-row gates, not strategy
+        # signals. They block every entry path without delaying it to a later bar.
+        if halted or evaluation_pause_mask[i]:
             return False
 
         entry_raw = float(fill_price[i])
         if not np.isfinite(entry_raw):
             return False
-        entry_px = apply_fill_price(entry_raw, "buy")
+        entry_px = apply_fill_price(entry_raw, entry_side)
 
         if risk_management["has_stop_loss_override"]:
             sl_dist = entry_px * (float(risk_management["stop_loss_pct"]) / 100.0)
         else:
-            sl_dist = compute_sl_dist_long(df, i, entry_px, resolved_price_col)
+            sl_dist = compute_sl_dist(
+                df,
+                i,
+                entry_px,
+                resolved_price_col,
+                direction=direction,
+            )
         if not np.isfinite(sl_dist) or sl_dist <= 0:
             return False
 
-        sl_price = entry_px - sl_dist
+        sl_price = entry_px - (direction_sign * sl_dist)
         if risk_management["has_take_profit_override"]:
-            tp_price = entry_px * (1.0 + float(risk_management["take_profit_pct"]) / 100.0)
+            tp_price = entry_px * (
+                1.0
+                + direction_sign
+                * float(risk_management["take_profit_pct"])
+                / 100.0
+            )
         elif risk_management["has_trailing_override"]:
             tp_price = None
         else:
-            tp_price = entry_px + (TP_R_MULT * sl_dist) if TP_R_MULT is not None else None
+            tp_price = (
+                entry_px + direction_sign * (TP_R_MULT * sl_dist)
+                if TP_R_MULT is not None
+                else None
+            )
 
         trailing_cfg = TRAIL
         if risk_management["has_trailing_override"]:
@@ -3087,7 +3233,17 @@ def run_backtest(
         cash -= fee_entry
         realized_pnl -= fee_entry
 
-        tr = new_trade(trade_id_seq, i, entry_px, qty, sl_price, tp_price, trailing_cfg, fee_entry)
+        tr = new_trade(
+            trade_id_seq,
+            i,
+            entry_px,
+            qty,
+            sl_price,
+            tp_price,
+            trailing_cfg,
+            fee_entry,
+            direction=direction,
+        )
         trade_id_seq += 1
         open_trades.append(tr)
 
@@ -3100,21 +3256,32 @@ def run_backtest(
 
         return True
 
+    def setup_trade_limit_allows_entry() -> bool:
+        return (
+            strategy_max_trades_per_setup is None
+            or setup_trade_count < strategy_max_trades_per_setup
+        )
+
     def update_trailing_and_check_exit(mark_px: float) -> str | None:
         if not open_trades:
             return None
 
         for tr in open_trades:
             entry = tr["entry_price"]
+            trade_direction = str(tr.get("direction", "long"))
+            trade_sign = 1.0 if trade_direction == "long" else -1.0
+            best_price = float(tr.get("best_price", tr.get("peak_price", entry)))
 
-            if mark_px > tr["peak_price"]:
-                tr["peak_price"] = float(mark_px)
+            if trade_sign * (mark_px - best_price) > 0:
+                best_price = float(mark_px)
+                tr["best_price"] = best_price
+                tr["peak_price"] = best_price
 
-            ret_pct = (mark_px - entry) / entry
-            peak_ret_pct = (tr["peak_price"] - entry) / entry
+            ret_pct = trade_sign * (mark_px - entry) / entry
+            best_ret_pct = trade_sign * (best_price - entry) / entry
 
-            tr["mfe"] = max(tr["mfe"], (tr["peak_price"] - entry))
-            tr["mae"] = min(tr["mae"], (mark_px - entry))
+            tr["mfe"] = max(tr["mfe"], trade_sign * (best_price - entry))
+            tr["mae"] = min(tr["mae"], trade_sign * (mark_px - entry))
 
             cfg = tr["trailing"]
             if cfg is not None:
@@ -3125,24 +3292,53 @@ def run_backtest(
                 if (k is not None) and (ret_pct >= k):
                     return "TRAIL_TP_K"
 
-                if (not tr["trailing_active"]) and (peak_ret_pct >= n):
+                if (not tr["trailing_active"]) and (best_ret_pct >= n):
                     tr["trailing_active"] = True
-                    tr["trail_stop_price"] = entry * (1.0 + z)
+                    tr["trail_stop_price"] = entry * (1.0 + trade_sign * z)
 
                 if tr["trailing_active"]:
                     gap = n - z
-                    stop_pct = peak_ret_pct - gap
-                    stop_price = entry * (1.0 + stop_pct)
+                    stop_pct = best_ret_pct - gap
+                    stop_price = entry * (1.0 + trade_sign * stop_pct)
 
-                    if tr["trail_stop_price"] is None or stop_price > tr["trail_stop_price"]:
+                    stop_improves = (
+                        tr["trail_stop_price"] is None
+                        or (
+                            trade_direction == "long"
+                            and stop_price > float(tr["trail_stop_price"])
+                        )
+                        or (
+                            trade_direction == "short"
+                            and stop_price < float(tr["trail_stop_price"])
+                        )
+                    )
+                    if stop_improves:
                         tr["trail_stop_price"] = float(stop_price)
 
-                    if mark_px <= float(tr["trail_stop_price"]):
+                    trailing_hit = (
+                        mark_px <= float(tr["trail_stop_price"])
+                        if trade_direction == "long"
+                        else mark_px >= float(tr["trail_stop_price"])
+                    )
+                    if trailing_hit:
                         return "TRAIL_STOP_HIT"
 
-            if tr["tp_price"] is not None and mark_px >= float(tr["tp_price"]):
+            tp_hit = (
+                tr["tp_price"] is not None
+                and (
+                    mark_px >= float(tr["tp_price"])
+                    if trade_direction == "long"
+                    else mark_px <= float(tr["tp_price"])
+                )
+            )
+            if tp_hit:
                 return "TP_HIT"
-            if mark_px <= float(tr["sl_price"]):
+            sl_hit = (
+                mark_px <= float(tr["sl_price"])
+                if trade_direction == "long"
+                else mark_px >= float(tr["sl_price"])
+            )
+            if sl_hit:
                 return "SL_HIT"
 
         return None
@@ -3303,7 +3499,7 @@ def run_backtest(
             and open_trades
             and execution_bar_mask[i]
             and decision_row is not None
-            and setup_trade_count < int(MAX_TRADES_PER_SETUP)
+            and setup_trade_limit_allows_entry()
         ):
             if eval_active_condition_action(
                 active_conditions,
@@ -3324,13 +3520,17 @@ def run_backtest(
             if (
                 avg_entry is not None
                 and bars_since <= int(ACTIVE_WINDOW_BARS)
-                and float(price[decision_i]) <= (avg_entry - float(ACTIVE_PRICE_DISCOUNT))
-                and setup_trade_count < int(MAX_TRADES_PER_SETUP)
+                and (
+                    direction_sign
+                    * (avg_entry - float(price[decision_i]))
+                    >= float(ACTIVE_PRICE_DISCOUNT)
+                )
+                and setup_trade_limit_allows_entry()
             ):
                 _ = try_open_trade(i, reason="ACTIVE_SCALE_IN")
 
         if entry_allowed[i] and (not halted):
-            if (not setup_active) or (setup_trade_count < int(MAX_TRADES_PER_SETUP)):
+            if (not setup_active) or setup_trade_limit_allows_entry():
                 _ = try_open_trade(i, reason="ENTRY_SIGNAL")
 
     final_mark_price = float(price[-1]) if N > 0 else np.nan
@@ -3344,6 +3544,7 @@ def run_backtest(
         closed_trades,
         columns=[
             "trade_id",
+            "direction",
             "entry_i",
             "exit_i",
             "entry_price",

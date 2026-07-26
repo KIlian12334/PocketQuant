@@ -48,6 +48,235 @@ class PriceActionFeatureTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "dependency cycle"):
             paf.validate_features(features)
 
+    def test_linear_transform_composes_from_another_feature_each_bar(self):
+        features = {
+            "1h_BTC-USD_trend_length": (
+                "change(source=(1h_BTC-USD_close); bars=1; unit=price)"
+            ),
+            "1h_BTC-USD_tolerated_percentile": (
+                "linear_transform(source=(1h_BTC-USD_trend_length); "
+                "multiplier=100; offset=0; minimum=0; maximum=100)"
+            ),
+        }
+        result = paf.compile_features(self.frame, features)
+        expected = result["1h_BTC-USD_trend_length"].mul(100).clip(0, 100)
+        pd.testing.assert_series_equal(
+            result["1h_BTC-USD_tolerated_percentile"],
+            expected,
+            check_names=False,
+        )
+
+    def test_observation_statistic_equally_weights_sparse_completed_events(self):
+        frame = self.frame.iloc[:10].copy()
+        frame["completed"] = [np.nan, 4, np.nan, np.nan, np.nan, 6, np.nan, np.nan, 10, np.nan]
+        features = {
+            "mean": (
+                "observation_statistic(source=(completed); statistic=mean; "
+                "observations=3; minimum_observations=2; output=value)"
+            ),
+            "rounded": (
+                "observation_statistic(source=(completed); statistic=mean; "
+                "observations=3; minimum_observations=2; rounding=nearest; "
+                "minimum=1; maximum=6; output=value)"
+            ),
+            "updates": (
+                "observation_statistic(source=(completed); statistic=mean; "
+                "observations=3; minimum_observations=2; output=update)"
+            ),
+        }
+        result = paf.compile_features(frame, features)
+        self.assertTrue(result["mean"].iloc[:5].isna().all())
+        self.assertEqual(float(result["mean"].iloc[5]), 5.0)
+        self.assertEqual(float(result["mean"].iloc[8]), 20 / 3)
+        self.assertEqual(float(result["rounded"].iloc[8]), 6.0)
+        self.assertEqual(result.index[result["updates"].notna()].tolist(), [frame.index[5], frame.index[8]])
+
+    def test_event_window_extreme_freezes_only_values_between_events(self):
+        frame = self.frame.iloc[:10].copy()
+        frame["start_age"] = [np.nan, np.nan, 0, 1, 2, 3, 4, 5, 6, 7]
+        frame["end_age"] = [np.nan, np.nan, np.nan, np.nan, np.nan, 0, 1, 2, 3, 4]
+        frame["source"] = [50, 40, 30, 12, 8, 2, 7, 6, 5, 4]
+        features = {
+            "frozen_low": (
+                "event_window_extreme(source=(source); start_event=(start_age); "
+                "end_event=(end_age); operation=min; maximum_duration=5; event_value=0)"
+            )
+        }
+        result = paf.compile_features(frame, features)
+        self.assertTrue(result["frozen_low"].iloc[:5].isna().all())
+        self.assertEqual(float(result["frozen_low"].iloc[5]), 8.0)
+        self.assertTrue((result["frozen_low"].iloc[5:] == 8.0).all())
+
+    def test_event_window_extreme_expires_without_an_end_event(self):
+        frame = self.frame.iloc[:8].copy()
+        frame["start_age"] = [np.nan, 0, 1, 2, 3, 4, 5, 6]
+        frame["end_age"] = np.nan
+        frame["source"] = np.arange(8, dtype=float)
+        features = {
+            "expired": (
+                "event_window_extreme(source=(source); start_event=(start_age); "
+                "end_event=(end_age); operation=min; maximum_duration=3)"
+            )
+        }
+        result = paf.compile_features(frame, features)
+        self.assertTrue(result["expired"].isna().all())
+
+    def test_event_projection_freezes_value_and_slope(self):
+        frame = self.frame.iloc[:7].copy()
+        frame["line"] = [10, 11, 12, 100, 200, 300, 400]
+        frame["slope"] = [1, 1, 2, 50, 50, 50, 50]
+        frame["event_age"] = [np.nan, np.nan, 0, 1, 2, 3, 4]
+        features = {
+            "projection": (
+                "event_projection(value=(line); slope=(slope); event=(event_age); "
+                "event_value=0; maximum_duration=4)"
+            )
+        }
+        result = paf.compile_features(frame, features)
+        expected = [np.nan, np.nan, 12, 14, 16, 18, 20]
+        np.testing.assert_allclose(result["projection"], expected, equal_nan=True)
+
+    def test_event_pulse_emits_only_state_transitions(self):
+        frame = self.frame.iloc[:9].copy()
+        frame["state"] = [0, 0, 1, 1, 1, 2, 2, 1, 1]
+        features = {
+            "entered": "event_pulse(source=(state); mode=enter_state; value=1)",
+            "exited": "event_pulse(source=(state); mode=exit_state; value=1)",
+        }
+        result = paf.compile_features(frame, features)
+        self.assertEqual(result.index[result["entered"].notna()].tolist(), [frame.index[2], frame.index[7]])
+        self.assertEqual(result.index[result["exited"].notna()].tolist(), [frame.index[5]])
+
+    def test_event_pulse_cross_above_does_not_repeat_while_above(self):
+        frame = self.frame.iloc[:7].copy()
+        frame["source"] = [1, 2, 4, 6, 7, 4, 8]
+        features = {
+            "pulse": "event_pulse(source=(source); reference=5; mode=cross_above)"
+        }
+        result = paf.compile_features(frame, features)
+        self.assertEqual(result.index[result["pulse"].notna()].tolist(), [frame.index[3], frame.index[6]])
+
+    def test_event_pulse_positive_counts_adjacent_observations_separately(self):
+        frame = self.frame.iloc[:6].copy()
+        frame["gap_size"] = [0, 2, 3, 0, 1, 0]
+        features = {
+            "gap_event": "event_pulse(source=(gap_size); mode=positive)"
+        }
+        result = paf.compile_features(frame, features)
+        self.assertEqual(
+            result.index[result["gap_event"].notna()].tolist(),
+            [frame.index[1], frame.index[2], frame.index[4]],
+        )
+
+    def test_event_pulse_enter_state_requires_a_previous_finite_state(self):
+        frame = self.frame.iloc[:5].copy()
+        frame["state"] = [np.nan, 1, 1, 0, 1]
+        features = {
+            "entered": "event_pulse(source=(state); mode=enter_state; value=1)"
+        }
+        result = paf.compile_features(frame, features)
+        self.assertEqual(
+            result.index[result["entered"].notna()].tolist(),
+            [frame.index[4]],
+        )
+
+    def test_event_count_separate_boundaries_outputs_completed_running_and_held(self):
+        frame = self.frame.iloc[:9].copy()
+        frame["start"] = [np.nan, 1, np.nan, np.nan, np.nan, np.nan, np.nan, np.nan, np.nan]
+        frame["end"] = [np.nan, np.nan, np.nan, np.nan, np.nan, np.nan, 1, np.nan, np.nan]
+        frame["event"] = [np.nan, np.nan, 1, np.nan, 1, np.nan, np.nan, 1, np.nan]
+        expression = (
+            "event_count(event=(event); start_event=(start); end_event=(end); "
+            "maximum_duration=10; output={output})"
+        )
+        features = {
+            "completed": expression.format(output="completed"),
+            "running": expression.format(output="running"),
+            "held": expression.format(output="held"),
+        }
+        result = paf.compile_features(frame, features)
+        self.assertEqual(float(result["completed"].iloc[6]), 2.0)
+        self.assertTrue(result["completed"].drop(index=frame.index[6]).isna().all())
+        self.assertEqual(result["running"].iloc[1:7].tolist(), [0, 1, 1, 2, 2, 2])
+        self.assertTrue(result["held"].iloc[:6].isna().all())
+        self.assertTrue((result["held"].iloc[6:] == 2).all())
+
+    def test_event_count_consecutive_boundaries_close_and_reopen(self):
+        frame = self.frame.iloc[:9].copy()
+        frame["boundary"] = [np.nan, 1, np.nan, np.nan, 1, np.nan, np.nan, 1, np.nan]
+        frame["event"] = [np.nan, np.nan, 1, 1, np.nan, 1, np.nan, np.nan, 1]
+        features = {
+            "counts": (
+                "event_count(event=(event); boundary_event=(boundary); "
+                "boundary_mode=consecutive; maximum_duration=10; output=completed)"
+            )
+        }
+        result = paf.compile_features(frame, features)
+        self.assertEqual(float(result["counts"].iloc[4]), 2.0)
+        self.assertEqual(float(result["counts"].iloc[7]), 1.0)
+
+    def test_event_count_discards_episode_after_timeout(self):
+        frame = self.frame.iloc[:8].copy()
+        frame["start"] = [1, np.nan, np.nan, np.nan, np.nan, np.nan, np.nan, np.nan]
+        frame["end"] = [np.nan, np.nan, np.nan, np.nan, np.nan, 1, np.nan, np.nan]
+        frame["event"] = [np.nan, 1, 1, 1, 1, np.nan, np.nan, np.nan]
+        features = {
+            "count": (
+                "event_count(event=(event); start_event=(start); end_event=(end); "
+                "maximum_duration=3; output=completed)"
+            )
+        }
+        result = paf.compile_features(frame, features)
+        self.assertTrue(result["count"].isna().all())
+
+    def test_event_count_has_no_count_ceiling(self):
+        index = pd.date_range("2025-01-01", periods=103, freq="h")
+        frame = pd.DataFrame(index=index)
+        frame["start"] = np.nan
+        frame["end"] = np.nan
+        frame["event"] = np.nan
+        frame.loc[index[0], "start"] = 1
+        frame.loc[index[1:101], "event"] = 1
+        frame.loc[index[102], "end"] = 1
+        features = {
+            "count": (
+                "event_count(event=(event); start_event=(start); end_event=(end); "
+                "output=completed)"
+            )
+        }
+        result = paf.compile_features(frame, features)
+        self.assertEqual(float(result["count"].iloc[102]), 100.0)
+
+    def test_event_pulse_and_count_compose_into_a_comparison(self):
+        frame = self.frame.iloc[:8].copy()
+        frame["state"] = [0, 1, 1, 1, 1, 2, 2, 2]
+        frame["higher_low"] = [np.nan, np.nan, 101, np.nan, 103, np.nan, np.nan, np.nan]
+        features = {
+            "1h_BTC-USD_start": "event_pulse(source=(state); mode=enter_state; value=1)",
+            "1h_BTC-USD_end": "event_pulse(source=(state); mode=exit_state; value=1)",
+            "1h_BTC-USD_higher_low_event": "event_pulse(source=(higher_low); mode=finite)",
+            "1h_BTC-USD_completed_count": (
+                "event_count(event=(1h_BTC-USD_higher_low_event); "
+                "start_event=(1h_BTC-USD_start); end_event=(1h_BTC-USD_end); "
+                "maximum_duration=10; output=completed)"
+            ),
+        }
+        result = paf.compile_features(frame, features)
+        comparisons = pd.DataFrame(
+            [{
+                "id": 1,
+                "class": "1",
+                "field_a": "(1h_BTC-USD_completed_count)",
+                "operator": ">=",
+                "field_b": 2,
+                "cross": False,
+            }]
+        )
+        result = bt.append_numeric_fields_to_all_data(result, comparisons)
+        result = bt.append_comparison_booleans(result, comparisons)
+        self.assertTrue(bool(result["comparison_1"].iloc[5]))
+        self.assertFalse(bool(result["comparison_1"].iloc[4]))
+
     def test_pivot_is_visible_only_after_right_bars(self):
         frame = self.frame.iloc[:10].copy()
         frame["1h_BTC-USD_high"] = [1, 2, 3, 8, 4, 3, 2, 3, 4, 5]

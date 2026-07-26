@@ -5,7 +5,6 @@ import io
 import json
 import os
 import sys
-from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 from pathlib import Path
 import time
@@ -21,10 +20,31 @@ from streamlit_sortables import sort_items
 import coinbase_live
 import coinbase_ws_engine
 import dsl_editor_assistant
+from backtest_evaluation import (
+    DEFAULT_CALIBRATION_PERCENT,
+    DEFAULT_TEST_WINDOW,
+    MAX_CALIBRATION_PERCENT,
+    MAX_TEST_WINDOW_PERCENT,
+    MIN_CALIBRATION_PERCENT,
+    MIN_TEST_WINDOW_PERCENT,
+    evaluate_compiled_frame,
+    normalize_evaluation_config,
+)
+from chart_suite_component import build_chart_suite_html
 from education_curriculum import (
     EDUCATION_CHAPTERS as STRUCTURED_EDUCATION_CHAPTERS,
     REFERENCE_ENTRIES as EDUCATION_REFERENCE_ENTRIES,
 )
+from strategy_generation import (
+    CAPABILITY_ADVANCED,
+    CAPABILITY_NORMAL,
+    CAPABILITY_PORTFOLIO,
+    request_strategy,
+)
+from research_chat_context import build_research_followup_prompt
+from research_explanation import narration_markdown, request_research_explanation
+from research_generation import ResearchSafetyError, request_research
+from research_workflow import run_research_with_repair
 
 
 DEFAULT_PROMPT = (
@@ -36,6 +56,12 @@ DEFAULT_BETA_ACCESS_CODE = "betatest731"
 AI_ICON_PATH = Path(__file__).resolve().parent / "assets" / "ai-icon.png"
 USER_ICON_PATH = Path(__file__).resolve().parent / "assets" / "user-icon.png"
 CODE_ICON_PATH = Path(__file__).resolve().parent / "assets" / "code-icon.png"
+
+CAPABILITY_MODE_LABELS = {
+    CAPABILITY_NORMAL: "Normal",
+    CAPABILITY_ADVANCED: "Advanced functions",
+    CAPABILITY_PORTFOLIO: "Advanced functions + portfolios and complex multi-asset strategies",
+}
 
 STRATEGY_TEMPLATES = {
     "RSI Recovery": {
@@ -224,8 +250,6 @@ DEFAULT_EDITOR_THEME = "Mint Light"
 DEFAULT_LLM_MODEL = "gpt-5"
 DEFAULT_REASONING_EFFORT = "minimal"
 DEFAULT_MARKET_VIEW_CANDLES = 250
-STRATEGY_VARIANT_OPTIONS = (1, 3, 7)
-DEFAULT_STRATEGY_VARIANT_COUNT = 1
 DEFAULT_LIVE_PRODUCT_ID = "BTC-USD"
 DEFAULT_LIVE_INTERVAL = "15m"
 DEFAULT_LIVE_REFRESH_SECONDS = 2
@@ -517,6 +541,20 @@ st.markdown(
         border-radius: 12px;
         border-width: 1px;
     }
+    .st-key-dsl_editor_clear_all button,
+    .st-key-dsl_editor_select_all button {
+        width: auto !important;
+        min-width: 5.4rem;
+        min-height: 2rem;
+        padding: 0.3rem 0.65rem !important;
+        white-space: nowrap !important;
+        line-height: 1 !important;
+        font-size: 0.82rem !important;
+    }
+    .st-key-dsl_editor_clear_all button p,
+    .st-key-dsl_editor_select_all button p {
+        white-space: nowrap !important;
+    }
     code, pre {
         border-radius: 10px !important;
     }
@@ -543,12 +581,41 @@ st.markdown(
     .st-key-workspace_mode_switch_shell [data-testid="stSegmentedControl"] {
         margin: 0;
     }
+    .st-key-chart_suite_back {
+        position: fixed;
+        top: 0.72rem;
+        left: 1rem;
+        z-index: 1000002;
+        width: auto;
+        margin: 0;
+    }
+    .st-key-chart_suite_back button {
+        width: auto !important;
+        min-height: 2.15rem;
+        padding: 0.35rem 0.8rem !important;
+        border-color: #cbd5e1 !important;
+        background: rgba(255, 255, 255, 0.96) !important;
+        color: #24384c !important;
+        box-shadow: 0 5px 16px rgba(15, 23, 42, 0.08) !important;
+        white-space: nowrap;
+    }
+    .st-key-chart_suite_page {
+        position: relative;
+        left: 50%;
+        width: min(112rem, calc(100vw - 2rem));
+        margin-top: -1.05rem;
+        transform: translateX(-50%);
+    }
+    .st-key-chart_suite_page iframe {
+        display: block;
+        border: 0;
+    }
     .st-key-nl_chat_model_bar {
         position: fixed;
         top: 4.15rem;
         left: 50%;
         z-index: 1000000;
-        width: min(14rem, calc(100vw - 2rem));
+        width: min(28rem, calc(100vw - 2rem));
         margin: 0;
         padding: 0.2rem 0;
         background: transparent;
@@ -594,9 +661,17 @@ st.markdown(
             width: calc(100vw - 1rem);
             max-width: none;
         }
+        .st-key-chart_suite_back {
+            top: 4.05rem;
+            left: 1rem;
+        }
+        .st-key-chart_suite_page {
+            width: calc(100vw - 1rem);
+            margin-top: 2.25rem;
+        }
         .st-key-nl_chat_model_bar {
             top: 4rem;
-            width: min(13rem, calc(100vw - 1rem));
+            width: min(26rem, calc(100vw - 1rem));
         }
         [class*="st-key-nl_chat_history_"] {
             min-height: 18rem;
@@ -619,8 +694,10 @@ def pretty_json(value: dict) -> str:
 
 
 def load_backtester_module():
+    import price_action_features
     import backtester_v5
 
+    importlib.reload(price_action_features)
     return importlib.reload(backtester_v5)
 
 
@@ -661,8 +738,18 @@ def ensure_editor_state():
         st.session_state.selected_llm_model = DEFAULT_LLM_MODEL
     if "selected_reasoning_effort" not in st.session_state:
         st.session_state.selected_reasoning_effort = DEFAULT_REASONING_EFFORT
-    if "selected_strategy_variant_count" not in st.session_state:
-        st.session_state.selected_strategy_variant_count = DEFAULT_STRATEGY_VARIANT_COUNT
+    if "strategy_capability_mode" not in st.session_state:
+        st.session_state.strategy_capability_mode = (
+            CAPABILITY_ADVANCED
+            if bool(st.session_state.get("advanced_features_enabled", False))
+            else CAPABILITY_NORMAL
+        )
+    if "calibration_enabled" not in st.session_state:
+        st.session_state.calibration_enabled = True
+    if "calibration_percent" not in st.session_state:
+        st.session_state.calibration_percent = DEFAULT_CALIBRATION_PERCENT
+    if "test_window_percent" not in st.session_state:
+        st.session_state.test_window_percent = DEFAULT_TEST_WINDOW
     if "live_product_id" not in st.session_state:
         st.session_state.live_product_id = DEFAULT_LIVE_PRODUCT_ID
     if "live_interval" not in st.session_state:
@@ -694,6 +781,21 @@ def ensure_editor_state():
         st.session_state.dsl_copilot_messages = []
     if "dsl_copilot_input_version" not in st.session_state:
         st.session_state.dsl_copilot_input_version = 0
+    if "dsl_projects" not in st.session_state:
+        project_id = f"dsl_{int(time.time() * 1000)}"
+        st.session_state.dsl_projects = [
+            {
+                "id": project_id,
+                "title": "First strategy",
+                "code": st.session_state.strategy_json_text,
+                "copilot_messages": [],
+                "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            }
+        ]
+        st.session_state.active_dsl_project_id = project_id
+    if "active_dsl_project_id" not in st.session_state:
+        projects = st.session_state.get("dsl_projects", [])
+        st.session_state.active_dsl_project_id = projects[0]["id"] if projects else ""
     if "strategy_iteration_memory" not in st.session_state:
         st.session_state.strategy_iteration_memory = []
     if "nl_chats" not in st.session_state:
@@ -712,6 +814,24 @@ def ensure_editor_state():
         st.session_state.active_nl_chat_id = chats[0]["id"] if chats else ""
     if "pending_nl_chat_message" not in st.session_state:
         st.session_state.pending_nl_chat_message = ""
+    if "research_chats" not in st.session_state:
+        research_id = f"research_{int(time.time() * 1000)}"
+        st.session_state.research_chats = [
+            {
+                "id": research_id,
+                "title": "New research question",
+                "messages": [],
+                "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            }
+        ]
+        st.session_state.active_research_chat_id = research_id
+    if "active_research_chat_id" not in st.session_state:
+        research_chats = st.session_state.get("research_chats", [])
+        st.session_state.active_research_chat_id = (
+            research_chats[0]["id"] if research_chats else ""
+        )
+    if "pending_research_message" not in st.session_state:
+        st.session_state.pending_research_message = ""
     if "workspace_mode" not in st.session_state:
         st.session_state.workspace_mode = "DSL Coding"
     if "education_completed_ids" not in st.session_state:
@@ -731,11 +851,82 @@ def replace_strategy_editor_text(text: str):
         normalized_text = pretty_json(json.loads(normalized_text))
     st.session_state.strategy_json_text = normalized_text
     st.session_state.strategy_json_version += 1
+    active_project = _active_dsl_project()
+    if active_project is not None:
+        active_project["code"] = normalized_text
+
+
+def apply_dsl_replacements(current_code: str, replacements: list[dict]) -> str:
+    updated = str(current_code)
+    for index, replacement in enumerate(replacements, start=1):
+        old_code = str(replacement.get("old_code", ""))
+        new_code = str(replacement.get("new_code", ""))
+        occurrences = updated.count(old_code)
+        if occurrences != 1:
+            raise ValueError(
+                f"Change {index} expected one exact match but found {occurrences}. "
+                "The project may have changed since this patch was proposed."
+            )
+        updated = updated.replace(old_code, new_code, 1)
+    normalized = json.loads(updated)
+    return json.dumps(normalized, indent=2)
+
+
+def _dsl_projects() -> list[dict]:
+    projects = st.session_state.get("dsl_projects", [])
+    return projects if isinstance(projects, list) else []
+
+
+def _active_dsl_project() -> dict | None:
+    active_id = st.session_state.get("active_dsl_project_id", "")
+    return next((project for project in _dsl_projects() if project.get("id") == active_id), None)
+
+
+def _save_active_dsl_project() -> None:
+    project = _active_dsl_project()
+    if project is None:
+        return
+    project["code"] = st.session_state.get("strategy_json_text", "")
+    project["copilot_messages"] = list(st.session_state.get("dsl_copilot_messages", []))
+
+
+def create_dsl_project() -> None:
+    _save_active_dsl_project()
+    project_id = f"dsl_{int(time.time() * 1000)}"
+    project_number = len(_dsl_projects()) + 1
+    project = {
+        "id": project_id,
+        "title": f"Strategy {project_number}",
+        "code": pretty_json(DEFAULT_STRATEGY),
+        "copilot_messages": [],
+        "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+    }
+    st.session_state.dsl_projects.append(project)
+    st.session_state.active_dsl_project_id = project_id
+    st.session_state.dsl_copilot_messages = []
+    st.session_state.dsl_copilot_input_version += 1
+    st.session_state.strategy_json_text = project["code"]
+    st.session_state.strategy_json_version += 1
+
+
+def select_dsl_project(project_id: str) -> None:
+    _save_active_dsl_project()
+    project = next((item for item in _dsl_projects() if item.get("id") == project_id), None)
+    if project is None:
+        return
+    st.session_state.active_dsl_project_id = project_id
+    st.session_state.strategy_json_text = str(project.get("code", ""))
+    st.session_state.dsl_copilot_messages = list(project.get("copilot_messages", []))
+    st.session_state.dsl_copilot_input_version += 1
+    st.session_state.strategy_json_version += 1
 
 
 def clear_dsl_copilot_state():
     st.session_state.dsl_copilot_messages = []
     st.session_state.dsl_copilot_input_version += 1
+    project = _active_dsl_project()
+    if project is not None:
+        project["copilot_messages"] = []
 
 
 def _strategy_memory_items() -> list[dict]:
@@ -862,11 +1053,84 @@ def append_nl_chat_message(
         chat["title"] = title[:42] + ("..." if len(title) > 42 else "")
 
 
+def _research_chats() -> list[dict]:
+    chats = st.session_state.get("research_chats", [])
+    return chats if isinstance(chats, list) else []
+
+
+def _active_research_chat() -> dict:
+    active_id = st.session_state.get("active_research_chat_id", "")
+    for chat in _research_chats():
+        if chat.get("id") == active_id:
+            return chat
+    if _research_chats():
+        chat = _research_chats()[0]
+        st.session_state.active_research_chat_id = chat["id"]
+        return chat
+    research_id = f"research_{int(time.time() * 1000)}"
+    chat = {
+        "id": research_id,
+        "title": "New research question",
+        "messages": [],
+        "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+    }
+    st.session_state.research_chats = [chat]
+    st.session_state.active_research_chat_id = research_id
+    return chat
+
+
+def create_research_chat() -> None:
+    current = _active_research_chat()
+    if not current.get("messages"):
+        return
+    research_id = f"research_{int(time.time() * 1000)}"
+    chat = {
+        "id": research_id,
+        "title": "New research question",
+        "messages": [],
+        "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+    }
+    st.session_state.research_chats = [chat] + _research_chats()
+    st.session_state.active_research_chat_id = research_id
+
+
+def append_research_message(role: str, content: str, **extra) -> None:
+    chat = _active_research_chat()
+    message = {
+        "role": str(role),
+        "content": str(content or "").strip(),
+        "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        **extra,
+    }
+    chat.setdefault("messages", []).append(message)
+    if role == "user" and chat.get("title") == "New research question":
+        title = str(content).strip().replace("\n", " ")
+        chat["title"] = title[:46] + ("..." if len(title) > 46 else "")
+
+
 def classify_strategy_failure(error) -> dict:
     detail = str(error or "Unknown error").strip()
     lowered = detail.lower()
 
     categories = [
+        (
+            (
+                "portfolio dsl validation",
+                "portfolio market",
+                "portfolio book",
+                "order group",
+                "order rule",
+                "portfolio state",
+                "state condition",
+            ),
+            "Portfolio DSL",
+            "A market, book, state feature, order group, or cross-asset order rule is inconsistent.",
+            (
+                "Check that every book references a declared market, every market has a close "
+                "`price_col`, state features are defined before use, and signal clauses reference "
+                "existing comparison classes."
+            ),
+        ),
         (
             ("undefined class", "missing class boolean", "comparison ids are not class ids"),
             "DSL class reference",
@@ -1069,88 +1333,6 @@ def serialize_payload_for_display(payload) -> str:
         return str(payload)
 
 
-def request_strategy_variants(
-    backtester,
-    prompt_to_send: str,
-    variant_count: int,
-    model_name: str,
-    reasoning_effort: str,
-    advanced_features: bool = False,
-) -> list[dict]:
-    normalized_variant_count = int(variant_count)
-    if normalized_variant_count < 1:
-        raise ValueError("Strategy variant count must be at least 1.")
-
-    def request_one(index: int) -> dict:
-        request_prompt = prompt_to_send
-        strategy_payload = None
-        generated_strategy_json = None
-        selected_system_prompt = backtester.system_prompt
-        if advanced_features:
-            from feature_system_prompt import advanced_system_prompt
-            selected_system_prompt = advanced_system_prompt(selected_system_prompt)
-        for attempt in range(2):
-            strategy_payload = backtester.request_strategy_from_llm(
-                request_prompt,
-                selected_system_prompt,
-                model_name=model_name,
-                reasoning_effort=reasoning_effort,
-            )
-            generated_strategy_json = backtester.parse_strategy_payload(strategy_payload)
-            try:
-                generated_strategy_json = backtester.validate_strategy_contract(
-                    generated_strategy_json
-                )
-                break
-            except (TypeError, ValueError) as exc:
-                if attempt >= 1:
-                    raise
-                request_prompt = (
-                    f"{prompt_to_send}\n\n"
-                    "Your previous strategy JSON failed PocketQuant DSL validation.\n"
-                    f"Validation error: {exc}\n\n"
-                    "Return a corrected full JSON object. Preserve the user's intent, but ensure "
-                    "every class referenced by entry_if, pause_if, and exit_if is defined in "
-                    "comparisons.class. Do not confuse comparison IDs with class IDs.\n\n"
-                    "Invalid JSON:\n"
-                    f"{json.dumps(generated_strategy_json, ensure_ascii=False)}"
-                )
-        return {
-            "variant_index": index,
-            "label": f"Strategy {index}",
-            "strategy_payload": strategy_payload,
-            "generated_strategy_json": generated_strategy_json,
-            "raw_response_text": serialize_payload_for_display(strategy_payload),
-            "error": None,
-        }
-
-    if normalized_variant_count == 1:
-        return [request_one(1)]
-
-    variant_results: list[dict] = [None] * normalized_variant_count
-    max_workers = min(normalized_variant_count, 4)
-    with ThreadPoolExecutor(max_workers=max_workers) as executor:
-        future_to_index = {
-            executor.submit(request_one, variant_index): variant_index
-            for variant_index in range(1, normalized_variant_count + 1)
-        }
-        for future in as_completed(future_to_index):
-            variant_index = future_to_index[future]
-            try:
-                variant_results[variant_index - 1] = future.result()
-            except Exception as exc:
-                variant_results[variant_index - 1] = {
-                    "variant_index": variant_index,
-                    "label": f"Strategy {variant_index}",
-                    "strategy_payload": None,
-                    "generated_strategy_json": None,
-                    "raw_response_text": "",
-                    "error": str(exc),
-                }
-
-    return variant_results
-
-
 def compute_metrics(trades_df: pd.DataFrame, curve_df: pd.DataFrame, start_equity: float) -> dict:
     equity = curve_df["equity"].dropna()
     final_equity = float(equity.iloc[-1]) if not equity.empty else float(start_equity)
@@ -1250,13 +1432,36 @@ def build_live_price_figure(
         exit_idx = trades_df["exit_i"].astype(int).clip(lower=0, upper=len(all_data_df) - 1)
         entry_times = [all_data_df.index[idx] for idx in entry_idx]
         exit_times = [all_data_df.index[idx] for idx in exit_idx]
+        trade_directions = (
+            trades_df["direction"].astype(str).str.strip().str.lower()
+            if "direction" in trades_df.columns
+            else pd.Series("long", index=trades_df.index)
+        )
+        entry_symbols = [
+            "triangle-down" if direction == "short" else "triangle-up"
+            for direction in trade_directions
+        ]
+        exit_symbols = [
+            "triangle-up" if direction == "short" else "triangle-down"
+            for direction in trade_directions
+        ]
+        entry_labels = [
+            "Short entry" if direction == "short" else "Long entry"
+            for direction in trade_directions
+        ]
+        exit_labels = [
+            "Buy to cover" if direction == "short" else "Sell to close"
+            for direction in trade_directions
+        ]
 
         fig.add_trace(
             go.Scatter(
                 x=entry_times,
                 y=trades_df["entry_price"],
                 mode="markers",
-                marker={"symbol": "triangle-up", "size": 10, "color": "#16a34a"},
+                marker={"symbol": entry_symbols, "size": 10, "color": "#111827"},
+                text=entry_labels,
+                hovertemplate="%{text}<br>%{x}<br>%{y:,.2f}<extra></extra>",
                 name="Entries",
             )
         )
@@ -1265,7 +1470,9 @@ def build_live_price_figure(
                 x=exit_times,
                 y=trades_df["exit_price"],
                 mode="markers",
-                marker={"symbol": "triangle-down", "size": 10, "color": "#dc2626"},
+                marker={"symbol": exit_symbols, "size": 10, "color": "#2563eb"},
+                text=exit_labels,
+                hovertemplate="%{text}<br>%{x}<br>%{y:,.2f}<extra></extra>",
                 name="Exits",
             )
         )
@@ -1447,6 +1654,9 @@ def render_deploy_strategy_button(
     library_id: str | None = None,
     portfolio_name: str = "",
 ):
+    if isinstance(strategy_payload.get("portfolio"), dict):
+        st.caption("Portfolio simulations are not deployable to the current single-market Live Terminal.")
+        return
     st.caption(
         f"Live target: `{st.session_state.live_product_id}` / `{st.session_state.live_interval}`"
     )
@@ -1485,7 +1695,18 @@ def build_strategy_brief(strategy_payload: dict) -> str:
     risk_management = strategy_payload.get("risk_management", {})
     comparison_count = len(comparisons) if isinstance(comparisons, list) else 0
 
-    snippets = [direction.upper(), f"{comparison_count} comparisons"]
+    portfolio = strategy_payload.get("portfolio")
+    if isinstance(portfolio, dict):
+        market_count = len(portfolio.get("markets", {}))
+        book_count = len(portfolio.get("books", {}))
+        snippets = [
+            "PORTFOLIO",
+            f"{market_count} markets",
+            f"{book_count} books",
+            f"{comparison_count} comparisons",
+        ]
+    else:
+        snippets = [direction.upper(), f"{comparison_count} comparisons"]
     if isinstance(risk_management, dict):
         if risk_management.get("stop_loss_pct") is not None:
             snippets.append(f"SL {risk_management['stop_loss_pct']}%")
@@ -1532,29 +1753,26 @@ def sync_strategy_library_from_backtest_state(backtest_state: dict):
 
     strategy_library = st.session_state.strategy_library
     run_id = str(backtest_state.get("run_id", "latest"))
-    variant_results = backtest_state.get("variant_results", [])
+    strategy_payload = backtest_state.get("strategy")
+    metrics = backtest_state.get("metrics")
+    curve_df = backtest_state.get("curve_df")
+    trades_df = backtest_state.get("trades_df")
+    if strategy_payload is None or metrics is None or curve_df is None or trades_df is None:
+        return
 
-    for variant in variant_results:
-        strategy_payload = variant.get("strategy") or variant.get("generated_strategy_json")
-        metrics = variant.get("metrics")
-        curve_df = variant.get("curve_df")
-        trades_df = variant.get("trades_df")
-        if variant.get("error") or strategy_payload is None or metrics is None or curve_df is None or trades_df is None:
-            continue
-
-        library_id = f"{run_id}_{int(variant['variant_index'])}"
-        existing = strategy_library.get(library_id)
-        deployed_count = int(existing.get("deployed_count", 0)) if isinstance(existing, dict) else 0
-        item = build_strategy_library_item(
-            library_id=library_id,
-            source_label=variant.get("label", "Strategy"),
-            strategy_payload=strategy_payload,
-            metrics=metrics,
-            curve_df=curve_df,
-            trades_df=trades_df,
-        )
-        item["deployed_count"] = deployed_count
-        strategy_library[library_id] = item
+    library_id = f"{run_id}_strategy"
+    existing = strategy_library.get(library_id)
+    deployed_count = int(existing.get("deployed_count", 0)) if isinstance(existing, dict) else 0
+    item = build_strategy_library_item(
+        library_id=library_id,
+        source_label=strategy_payload.get("strategy_id", "Strategy"),
+        strategy_payload=strategy_payload,
+        metrics=metrics,
+        curve_df=curve_df,
+        trades_df=trades_df,
+    )
+    item["deployed_count"] = deployed_count
+    strategy_library[library_id] = item
 
 
 def get_strategy_library_items() -> list[dict]:
@@ -1840,158 +2058,94 @@ def render_portfolio_workbench():
                     st.dataframe(member_frame, use_container_width=True, hide_index=True)
 
 
-def run_strategy_variant_backtest(backtester, strategy_payload) -> dict:
+def run_strategy_backtest(
+    backtester,
+    strategy_payload,
+    evaluation_config: dict | None = None,
+) -> dict:
+    """Compile the full fetched history once, then simulate one selected window."""
     logs_buffer = io.StringIO()
     with contextlib.redirect_stdout(logs_buffer):
         strategy, results_df, all_data_df = backtester.build_backtest_inputs(strategy_payload)
 
-    with contextlib.redirect_stdout(logs_buffer):
-        trades_df, curve_df = backtester.run_backtest(all_data_df, strategy_payload=strategy)
+    requested_config = evaluation_config or {}
+    requested_test_window = requested_config.get(
+        "test_window",
+        (
+            requested_config.get("test_start_percent", DEFAULT_TEST_WINDOW[0]),
+            requested_config.get("test_end_percent", DEFAULT_TEST_WINDOW[1]),
+        ),
+    )
+    config = normalize_evaluation_config(
+        calibration_enabled=bool(
+            requested_config.get("calibration_enabled", True)
+        ),
+        calibration_percent=requested_config.get(
+            "calibration_percent",
+            DEFAULT_CALIBRATION_PERCENT,
+        ),
+        test_window=requested_test_window,
+    )
+
+    from portfolio_engine import (
+        evaluate_portfolio_compiled_frame,
+        is_portfolio_strategy,
+    )
+    if is_portfolio_strategy(strategy):
+        with contextlib.redirect_stdout(logs_buffer):
+            evaluation_result = evaluate_portfolio_compiled_frame(
+                all_data_df,
+                strategy,
+                lambda trades, curve: compute_metrics(
+                    trades,
+                    curve,
+                    backtester.START_EQUITY,
+                ),
+                calibration_enabled=config["calibration_enabled"],
+                calibration_percent=config["calibration_percent"],
+                test_window=(
+                    config["test_start_percent"],
+                    config["test_end_percent"],
+                ),
+                start_equity=backtester.START_EQUITY,
+                fee_rate=backtester.FEE_RATE,
+            )
+        return {
+            "strategy": strategy,
+            "results_df": results_df,
+            **evaluation_result,
+            "logs_text": logs_buffer.getvalue().strip(),
+        }
+
+    def run_period(period_df: pd.DataFrame):
+        with contextlib.redirect_stdout(logs_buffer):
+            return backtester.run_backtest(
+                period_df,
+                strategy_payload=strategy,
+            )
+
+    evaluation_result = evaluate_compiled_frame(
+        all_data_df,
+        run_period,
+        lambda trades, curve: compute_metrics(
+            trades,
+            curve,
+            backtester.START_EQUITY,
+        ),
+        calibration_enabled=config["calibration_enabled"],
+        calibration_percent=config["calibration_percent"],
+        test_window=(
+            config["test_start_percent"],
+            config["test_end_percent"],
+        ),
+    )
 
     return {
         "strategy": strategy,
         "results_df": results_df,
-        "all_data_df": all_data_df,
-        "trades_df": trades_df,
-        "curve_df": curve_df,
-        "metrics": compute_metrics(trades_df, curve_df, backtester.START_EQUITY),
+        **evaluation_result,
         "logs_text": logs_buffer.getvalue().strip(),
     }
-
-
-def rank_strategy_variants(variant_results: list[dict]) -> list[dict]:
-    def sort_key(variant: dict) -> tuple[float, float, float, float]:
-        metrics = variant["metrics"]
-        return (
-            float(metrics["total_return_pct"]),
-            float(metrics["max_drawdown_pct"]),
-            -float(metrics.get("equity_volatility_pct", 0.0)),
-            float(metrics["final_equity"]),
-        )
-
-    return sorted(variant_results, key=sort_key, reverse=True)
-
-
-def compute_prompt_robustness_score(variant_results: list[dict], winner_variant_index: int) -> dict:
-    if len(variant_results) <= 1:
-        return {
-            "score": 0.0,
-            "return_consistency_pct": 0.0,
-            "drawdown_consistency_pct": 0.0,
-            "volatility_consistency_pct": 0.0,
-            "per_variant_scores": {winner_variant_index: 100.0},
-            "summary": "A single-variant run does not provide a robustness sample, so the confidence stays at 0.",
-        }
-
-    winner_variant = next(
-        (
-            variant
-            for variant in variant_results
-            if variant.get("variant_index") == winner_variant_index and variant.get("metrics") is not None
-        ),
-        None,
-    )
-    if winner_variant is None:
-        raise ValueError("Selected variant metrics are missing.")
-
-    winner_metrics = winner_variant["metrics"]
-    winner_return = float(winner_metrics["total_return_pct"])
-    winner_drawdown_abs = abs(float(winner_metrics["max_drawdown_pct"]))
-    winner_volatility = max(float(winner_metrics.get("equity_volatility_pct", 0.0)), 0.0)
-
-    return_components: list[float] = []
-    drawdown_components: list[float] = []
-    volatility_components: list[float] = []
-    variant_scores: list[float] = []
-    per_variant_scores = {winner_variant_index: 100.0}
-
-    for variant in variant_results:
-        variant_index = int(variant["variant_index"])
-        if variant_index == winner_variant_index:
-            continue
-
-        metrics = variant.get("metrics")
-        if variant.get("error") or metrics is None:
-            return_component = 0.0
-            drawdown_component = 0.0
-            volatility_component = 0.0
-        else:
-            return_gap = max(0.0, winner_return - float(metrics["total_return_pct"])) / max(abs(winner_return), 5.0)
-            drawdown_gap = max(
-                0.0,
-                abs(float(metrics["max_drawdown_pct"])) - winner_drawdown_abs,
-            ) / max(winner_drawdown_abs, 5.0)
-            volatility_gap = max(
-                0.0,
-                float(metrics.get("equity_volatility_pct", 0.0)) - winner_volatility,
-            ) / max(winner_volatility, 1.0)
-
-            return_component = float(np.exp(-1.8 * return_gap))
-            drawdown_component = float(np.exp(-1.3 * drawdown_gap))
-            volatility_component = float(np.exp(-1.1 * volatility_gap))
-
-        variant_score = (
-            (0.5 * return_component)
-            + (0.3 * drawdown_component)
-            + (0.2 * volatility_component)
-        )
-        return_components.append(return_component)
-        drawdown_components.append(drawdown_component)
-        volatility_components.append(volatility_component)
-        variant_scores.append(variant_score)
-        per_variant_scores[variant_index] = float(variant_score * 100.0)
-
-    overall_score = float(np.mean(variant_scores) * 100.0) if variant_scores else 0.0
-    return_consistency_pct = float(np.mean(return_components) * 100.0) if return_components else 0.0
-    drawdown_consistency_pct = float(np.mean(drawdown_components) * 100.0) if drawdown_components else 0.0
-    volatility_consistency_pct = float(np.mean(volatility_components) * 100.0) if volatility_components else 0.0
-
-    return {
-        "score": overall_score,
-        "return_consistency_pct": return_consistency_pct,
-        "drawdown_consistency_pct": drawdown_consistency_pct,
-        "volatility_consistency_pct": volatility_consistency_pct,
-        "per_variant_scores": per_variant_scores,
-        "summary": (
-            "0 means the selected variant looks isolated versus the rest of the sample. "
-            "100 means the tested variants delivered nearly identical return, drawdown, and volatility."
-        ),
-    }
-
-
-def build_variant_summary_frame(
-    variant_results: list[dict],
-    winner_variant_index: int | None,
-    per_variant_scores: dict[int, float] | None = None,
-) -> pd.DataFrame:
-    rows = []
-    score_lookup = per_variant_scores or {}
-
-    for variant in sorted(variant_results, key=lambda item: int(item["variant_index"])):
-        metrics = variant.get("metrics") or {}
-        strategy_payload = variant.get("strategy") or variant.get("generated_strategy_json") or {}
-        strategy_id = ""
-        if isinstance(strategy_payload, dict):
-            strategy_id = str(strategy_payload.get("strategy_id", ""))
-
-        is_winner = winner_variant_index is not None and int(variant["variant_index"]) == int(winner_variant_index)
-        rows.append(
-            {
-                "Variant": variant["label"],
-                "Status": "Highest simulated return" if is_winner else ("Failed" if variant.get("error") else "OK"),
-                "Strategy ID": strategy_id,
-                "Total Return %": metrics.get("total_return_pct", np.nan),
-                "Max Drawdown %": metrics.get("max_drawdown_pct", np.nan),
-                "Equity Volatility %": metrics.get("equity_volatility_pct", np.nan),
-                "Sharpe": metrics.get("sharpe", np.nan),
-                "Win Rate %": metrics.get("win_rate_pct", np.nan),
-                "Trades": metrics.get("total_trades", np.nan),
-                "Similarity to Selected Variant": score_lookup.get(int(variant["variant_index"]), np.nan),
-                "Error": variant.get("error", ""),
-            }
-        )
-
-    return pd.DataFrame(rows)
 
 
 def build_equity_figure(curve_df: pd.DataFrame, *, compact: bool = False) -> go.Figure:
@@ -2050,6 +2204,7 @@ def build_backtest_market_preview_figure(
     price_col = _resolve_primary_price_column(all_data_df, backtester, strategy)
     if price_col is None:
         raise ValueError("Could not find a primary close column for the market preview.")
+    trades_df = _chart_trades_for_price_col(trades_df, price_col)
 
     # A thumbnail should stay readable; the full history remains available in Chart Suite.
     preview_frame = all_data_df.tail(min(DEFAULT_MARKET_VIEW_CANDLES, 100))
@@ -2094,6 +2249,7 @@ def build_backtest_market_preview_figure(
         )
 
     if not trades_df.empty:
+        is_short_strategy = str(strategy.get("direction", "long")).strip().lower() == "short"
         preview_start = len(all_data_df) - len(preview_frame)
         entry_x, entry_y, exit_x, exit_y, exit_colors = [], [], [], [], []
         for trade in trades_df.itertuples(index=False):
@@ -2114,12 +2270,15 @@ def build_backtest_market_preview_figure(
                     y=entry_y,
                     mode="markers",
                     marker={
-                        "symbol": "triangle-up",
+                        "symbol": "triangle-down" if is_short_strategy else "triangle-up",
                         "size": 8,
-                        "color": "#089981",
-                        "line": {"width": 0, "color": "#089981"},
+                        "color": "#111827",
+                        "line": {"width": 0, "color": "#111827"},
                     },
-                    hovertemplate="Entry<br>%{x}<br>%{y:,.2f}<extra></extra>",
+                    hovertemplate=(
+                        ("Short entry" if is_short_strategy else "Long entry")
+                        + "<br>%{x}<br>%{y:,.2f}<extra></extra>"
+                    ),
                     showlegend=False,
                 )
             )
@@ -2130,12 +2289,15 @@ def build_backtest_market_preview_figure(
                     y=exit_y,
                     mode="markers",
                     marker={
-                        "symbol": "triangle-down",
+                        "symbol": "triangle-up" if is_short_strategy else "triangle-down",
                         "size": 8,
                         "color": exit_colors,
                         "line": {"width": 0, "color": "#f23645"},
                     },
-                    hovertemplate="Exit<br>%{x}<br>%{y:,.2f}<extra></extra>",
+                    hovertemplate=(
+                        ("Buy to cover" if is_short_strategy else "Sell to close")
+                        + "<br>%{x}<br>%{y:,.2f}<extra></extra>"
+                    ),
                     showlegend=False,
                 )
             )
@@ -2239,6 +2401,20 @@ def _resolve_primary_price_column(
     return None
 
 
+def _chart_trades_for_price_col(
+    trades_df: pd.DataFrame,
+    price_col: str,
+) -> pd.DataFrame:
+    """Keep a single price chart honest when a portfolio traded several markets."""
+    if not isinstance(trades_df, pd.DataFrame) or trades_df.empty:
+        return trades_df
+    if "price_col" not in trades_df.columns:
+        return trades_df
+    return trades_df.loc[
+        trades_df["price_col"].astype(str) == str(price_col)
+    ].copy()
+
+
 def _collect_used_market_columns(
     backtester,
     strategy: dict,
@@ -2309,6 +2485,7 @@ def build_backtest_market_figure(
     price_col = _resolve_primary_price_column(all_data_df, backtester, strategy)
     if price_col is None:
         raise ValueError("Could not find a primary close column to render the backtest market chart.")
+    trades_df = _chart_trades_for_price_col(trades_df, price_col)
 
     open_col = _derive_market_field_column(price_col, "open")
     high_col = _derive_market_field_column(price_col, "high")
@@ -2400,6 +2577,7 @@ def build_backtest_market_figure(
         )
 
     if not trades_df.empty:
+        is_short_strategy = str(strategy.get("direction", "long")).strip().lower() == "short"
         entry_x = []
         entry_y = []
         entry_text = []
@@ -2420,7 +2598,8 @@ def build_backtest_market_figure(
                     "<br>".join(
                         [
                             f"Trade {trade.trade_id}",
-                            f"Entry price: {float(trade.entry_price):.2f}",
+                            f"{'Short entry' if is_short_strategy else 'Long entry'}: "
+                            f"{float(trade.entry_price):.2f}",
                             f"Qty: {float(trade.qty):.4f}",
                         ]
                     )
@@ -2433,7 +2612,8 @@ def build_backtest_market_figure(
                     "<br>".join(
                         [
                             f"Trade {trade.trade_id}",
-                            f"Exit price: {float(trade.exit_price):.2f}",
+                            f"{'Buy to cover' if is_short_strategy else 'Sell to close'}: "
+                            f"{float(trade.exit_price):.2f}",
                             f"Reason: {trade.exit_reason}",
                             f"Net PnL: {pnl_net:.2f}",
                         ]
@@ -2449,10 +2629,10 @@ def build_backtest_market_figure(
                     mode="markers",
                     name="Entries",
                     marker={
-                        "symbol": "triangle-up",
+                        "symbol": "triangle-down" if is_short_strategy else "triangle-up",
                         "size": 11,
-                        "color": "#16a34a",
-                        "line": {"width": 1, "color": "#14532d"},
+                        "color": "#111827",
+                        "line": {"width": 1, "color": "#111827"},
                     },
                     text=entry_text,
                     hovertemplate="%{text}<extra></extra>",
@@ -2469,7 +2649,7 @@ def build_backtest_market_figure(
                     mode="markers",
                     name="Exits",
                     marker={
-                        "symbol": "triangle-down",
+                        "symbol": "triangle-up" if is_short_strategy else "triangle-down",
                         "size": 11,
                         "color": exit_colors,
                         "line": {"width": 1, "color": "#111827"},
@@ -2601,11 +2781,12 @@ def build_backtest_lightweight_payload(
     results_df: pd.DataFrame,
     backtester,
     *,
-    max_points: int = 1200,
+    max_points: int = 20000,
 ) -> dict:
     price_col = _resolve_primary_price_column(all_data_df, backtester, strategy)
     if price_col is None:
         raise ValueError("Could not find a primary close column to render the chart suite.")
+    trades_df = _chart_trades_for_price_col(trades_df, price_col)
 
     open_col = _derive_market_field_column(price_col, "open")
     high_col = _derive_market_field_column(price_col, "high")
@@ -2654,362 +2835,94 @@ def build_backtest_lightweight_payload(
             indicators.append(item)
 
     markers = []
+    trade_segments = []
+    is_short_strategy = str(strategy.get("direction", "long")).strip().lower() == "short"
     visible_index = set(range(first_visible_i, len(all_data_df)))
     if isinstance(trades_df, pd.DataFrame) and not trades_df.empty:
         for trade in trades_df.itertuples(index=False):
             entry_i = int(trade.entry_i)
             exit_i = int(trade.exit_i)
+            trade_direction = str(
+                getattr(trade, "direction", strategy.get("direction", "long"))
+            ).strip().lower()
+            is_short_trade = trade_direction == "short"
             pnl_net = float(getattr(trade, "pnl_net_approx", trade.pnl_raw))
+            is_winner = pnl_net >= 0
+            outcome_color = "#15803d" if is_winner else "#dc2626"
+            notional = abs(float(trade.entry_price) * float(trade.qty))
+            pnl_pct = (pnl_net / notional * 100.0) if notional > 0 else 0.0
             if entry_i in visible_index:
                 markers.append(
                     {
                         "time": _lw_time(all_data_df.index[entry_i]),
-                        "position": "belowBar",
-                        "color": "#16a34a",
-                        "shape": "arrowUp",
-                        "text": f"E {int(trade.trade_id)}",
+                        "position": "aboveBar" if is_short_trade else "belowBar",
+                        "color": "#111827",
+                        "shape": "arrowDown" if is_short_trade else "arrowUp",
+                        "text": f"OPEN {'SHORT' if is_short_trade else 'LONG'} #{int(trade.trade_id)}",
                     }
                 )
             if exit_i in visible_index:
                 markers.append(
                     {
                         "time": _lw_time(all_data_df.index[exit_i]),
-                        "position": "aboveBar",
-                        "color": "#16a34a" if pnl_net >= 0 else "#dc2626",
-                        "shape": "arrowDown",
-                        "text": f"X {int(trade.trade_id)}",
+                        "position": "belowBar" if is_short_trade else "aboveBar",
+                        "color": outcome_color,
+                        "shape": "arrowUp" if is_short_trade else "arrowDown",
+                        "text": (
+                            f"WIN #{int(trade.trade_id)} +{pnl_pct:.2f}%"
+                            if is_winner
+                            else f"LOSS #{int(trade.trade_id)} {pnl_pct:.2f}%"
+                        ),
+                    }
+                )
+            if entry_i in visible_index and exit_i in visible_index:
+                trade_segments.append(
+                    {
+                        "id": int(trade.trade_id),
+                        "direction": trade_direction,
+                        "entryTime": _lw_time(all_data_df.index[entry_i]),
+                        "exitTime": _lw_time(all_data_df.index[exit_i]),
+                        "entryPrice": float(trade.entry_price),
+                        "exitPrice": float(trade.exit_price),
+                        "pnl": pnl_net,
+                        "pnlPct": pnl_pct,
+                        "winner": is_winner,
+                        "color": outcome_color,
+                        "exitReason": str(trade.exit_reason),
+                        "bars": max(0, exit_i - entry_i),
                     }
                 )
 
     return {
         "strategyId": str(strategy.get("strategy_id", "Strategy")),
+        "direction": "short" if is_short_strategy else "long",
         "priceName": _series_label(price_col, primary_prefix),
         "candles": candles,
         "markers": markers,
+        "trades": trade_segments,
         "priceOverlays": price_overlays,
         "indicators": indicators[:8],
     }
 
 
 def render_lightweight_backtest_suite(payload: dict, *, component_key: str):
-    payload_json = json.dumps(payload)
+    """Render the bounded chart workspace inside a single non-scrolling frame."""
+
     components.html(
-        f"""
-        <div id="suite-{component_key}" class="pq-suite">
-          <div class="suite-toolbar">
-            <div>
-              <div class="suite-title"></div>
-              <div class="suite-subtitle">Candles, trade markers, indicators, and drawing tools</div>
-            </div>
-            <div class="tool-row">
-              <button data-tool="pan" class="active">Pan</button>
-              <button data-tool="select">Select</button>
-              <button data-tool="hline">H-Line</button>
-              <button data-tool="trend">Trend</button>
-              <button data-tool="rect">Box</button>
-              <button data-tool="undo">Undo</button>
-              <button data-tool="delete">Delete</button>
-              <button data-tool="clear">Clear All</button>
-            </div>
-          </div>
-          <div class="suite-body">
-            <div class="suite-chart-wrap">
-              <div id="main-chart-{component_key}" class="main-chart"></div>
-              <canvas id="draw-layer-{component_key}" class="draw-layer"></canvas>
-            </div>
-            <div class="suite-side">
-              <div class="side-title">Price Overlays</div>
-              <div id="overlay-controls-{component_key}"></div>
-              <div class="side-title">Indicator Panes</div>
-              <div id="indicator-controls-{component_key}"></div>
-            </div>
-          </div>
-          <div id="indicator-panes-{component_key}" class="indicator-panes"></div>
-        </div>
-        <script src="https://unpkg.com/lightweight-charts@4.2.3/dist/lightweight-charts.standalone.production.js"></script>
-        <script>
-        const payload = {payload_json};
-        const root = document.getElementById("suite-{component_key}");
-        root.querySelector(".suite-title").textContent = payload.strategyId + " | " + payload.priceName;
-        const mainEl = document.getElementById("main-chart-{component_key}");
-        const overlay = document.getElementById("draw-layer-{component_key}");
-        const chart = LightweightCharts.createChart(mainEl, {{
-          width: mainEl.clientWidth,
-          height: 560,
-          layout: {{ background: {{ color: "#ffffff" }}, textColor: "#243d55" }},
-          grid: {{ vertLines: {{ color: "#eef2f7" }}, horzLines: {{ color: "#eef2f7" }} }},
-          timeScale: {{ timeVisible: true, secondsVisible: false }},
-          crosshair: {{ mode: LightweightCharts.CrosshairMode.Normal }}
-        }});
-        const candles = chart.addCandlestickSeries({{
-          upColor: "#16a34a", downColor: "#dc2626",
-          borderUpColor: "#16a34a", borderDownColor: "#dc2626",
-          wickUpColor: "#16a34a", wickDownColor: "#dc2626"
-        }});
-        candles.setData(payload.candles || []);
-        candles.setMarkers(payload.markers || []);
-
-        const overlayControls = document.getElementById("overlay-controls-{component_key}");
-        (payload.priceOverlays || []).forEach((item, idx) => {{
-          const series = chart.addLineSeries({{ color: item.color, lineWidth: 2, visible: idx < 4 }});
-          series.setData(item.data);
-          const label = document.createElement("label");
-          label.innerHTML = `<input type="checkbox" ${{idx < 4 ? "checked" : ""}}> <span style="color:${{item.color}}">${{item.name}}</span>`;
-          label.querySelector("input").addEventListener("change", (event) => series.applyOptions({{ visible: event.target.checked }}));
-          overlayControls.appendChild(label);
-        }});
-
-        const panes = document.getElementById("indicator-panes-{component_key}");
-        const indicatorControls = document.getElementById("indicator-controls-{component_key}");
-        (payload.indicators || []).forEach((item) => {{
-          const pane = document.createElement("div");
-          pane.className = "indicator-pane";
-          panes.appendChild(pane);
-          const indChart = LightweightCharts.createChart(pane, {{
-            width: pane.clientWidth,
-            height: 150,
-            layout: {{ background: {{ color: "#ffffff" }}, textColor: "#526170" }},
-            grid: {{ vertLines: {{ color: "#f3f4f6" }}, horzLines: {{ color: "#f3f4f6" }} }},
-            timeScale: {{ visible: false, timeVisible: true }}
-          }});
-          const line = indChart.addLineSeries({{ color: item.color, lineWidth: 2 }});
-          line.setData(item.data);
-          indChart.timeScale().fitContent();
-          const title = document.createElement("div");
-          title.className = "pane-label";
-          title.textContent = item.panel + " - " + item.name;
-          pane.appendChild(title);
-          const label = document.createElement("label");
-          label.innerHTML = `<input type="checkbox" checked> <span style="color:${{item.color}}">${{item.name}}</span>`;
-          label.querySelector("input").addEventListener("change", (event) => pane.style.display = event.target.checked ? "block" : "none");
-          indicatorControls.appendChild(label);
-        }});
-
-        let currentTool = "pan";
-        const shapes = [];
-        let selectedIndex = -1;
-        let hoverIndex = -1;
-        let draft = null;
-        let dragState = null;
-        overlay.style.pointerEvents = "none";
-        function resizeCanvas() {{
-          const rect = mainEl.getBoundingClientRect();
-          overlay.width = rect.width;
-          overlay.height = rect.height;
-          overlay.style.width = rect.width + "px";
-          overlay.style.height = rect.height + "px";
-          draw();
-        }}
-        function draw() {{
-          const ctx = overlay.getContext("2d");
-          ctx.clearRect(0, 0, overlay.width, overlay.height);
-          shapes.forEach((s, idx) => drawShape(ctx, s, idx === selectedIndex, idx === hoverIndex));
-          if (draft) drawShape(ctx, draft, false, true);
-        }}
-        function drawShape(ctx, s, selected, hovered) {{
-          ctx.save();
-          ctx.strokeStyle = selected ? "#0f172a" : hovered ? "#0891b2" : "#2563eb";
-          ctx.fillStyle = selected ? "rgba(15, 23, 42, 0.10)" : "rgba(37, 99, 235, 0.10)";
-          ctx.lineWidth = selected ? 3 : 2;
-          if (hovered && !selected) ctx.setLineDash([6, 4]);
-          ctx.beginPath();
-          if (s.tool === "hline") {{
-            ctx.moveTo(0, s.y); ctx.lineTo(overlay.width, s.y); ctx.stroke();
-            if (selected) drawHandle(ctx, overlay.width - 12, s.y);
-          }} else if (s.tool === "trend") {{
-            ctx.moveTo(s.x1, s.y1); ctx.lineTo(s.x2, s.y2); ctx.stroke();
-            if (selected) {{ drawHandle(ctx, s.x1, s.y1); drawHandle(ctx, s.x2, s.y2); }}
-          }} else if (s.tool === "rect") {{
-            const x = Math.min(s.x1, s.x2), y = Math.min(s.y1, s.y2);
-            const w = Math.abs(s.x2 - s.x1), h = Math.abs(s.y2 - s.y1);
-            ctx.fillRect(x, y, w, h); ctx.strokeRect(x, y, w, h);
-            if (selected) {{ drawHandle(ctx, x, y); drawHandle(ctx, x + w, y); drawHandle(ctx, x, y + h); drawHandle(ctx, x + w, y + h); }}
-          }}
-          ctx.restore();
-        }}
-        function drawHandle(ctx, x, y) {{
-          ctx.save();
-          ctx.fillStyle = "#ffffff";
-          ctx.strokeStyle = "#0f172a";
-          ctx.lineWidth = 2;
-          ctx.beginPath();
-          ctx.arc(x, y, 5, 0, Math.PI * 2);
-          ctx.fill();
-          ctx.stroke();
-          ctx.restore();
-        }}
-        function getPoint(event) {{
-          const rect = overlay.getBoundingClientRect();
-          return {{ x: event.clientX - rect.left, y: event.clientY - rect.top }};
-        }}
-        function distanceToSegment(px, py, x1, y1, x2, y2) {{
-          const dx = x2 - x1, dy = y2 - y1;
-          if (dx === 0 && dy === 0) return Math.hypot(px - x1, py - y1);
-          const t = Math.max(0, Math.min(1, ((px - x1) * dx + (py - y1) * dy) / (dx * dx + dy * dy)));
-          return Math.hypot(px - (x1 + t * dx), py - (y1 + t * dy));
-        }}
-        function hitTest(point) {{
-          for (let i = shapes.length - 1; i >= 0; i--) {{
-            const s = shapes[i];
-            if (s.tool === "hline" && Math.abs(point.y - s.y) < 8) return i;
-            if (s.tool === "trend" && distanceToSegment(point.x, point.y, s.x1, s.y1, s.x2, s.y2) < 8) return i;
-            if (s.tool === "rect") {{
-              const x = Math.min(s.x1, s.x2), y = Math.min(s.y1, s.y2);
-              const w = Math.abs(s.x2 - s.x1), h = Math.abs(s.y2 - s.y1);
-              const nearEdge = point.x >= x - 8 && point.x <= x + w + 8 && point.y >= y - 8 && point.y <= y + h + 8;
-              const inside = point.x >= x && point.x <= x + w && point.y >= y && point.y <= y + h;
-              if (nearEdge && inside) return i;
-            }}
-          }}
-          return -1;
-        }}
-        function moveShape(s, dx, dy) {{
-          if (s.tool === "hline") s.y += dy;
-          else {{ s.x1 += dx; s.y1 += dy; s.x2 += dx; s.y2 += dy; }}
-        }}
-        function activateTool(tool) {{
-          currentTool = tool;
-          draft = null;
-          dragState = null;
-          overlay.style.pointerEvents = currentTool === "pan" ? "none" : "auto";
-          overlay.style.cursor = currentTool === "select" ? "default" : currentTool === "pan" ? "default" : "crosshair";
-          root.querySelectorAll(".tool-row button").forEach((b) => b.classList.toggle("active", b.dataset.tool === tool));
-          draw();
-        }}
-        root.querySelectorAll(".tool-row button").forEach((btn) => {{
-          btn.addEventListener("click", () => {{
-            const tool = btn.dataset.tool;
-            if (tool === "undo") {{
-              shapes.pop();
-              selectedIndex = Math.min(selectedIndex, shapes.length - 1);
-              draw();
-              return;
-            }}
-            if (tool === "delete") {{
-              if (selectedIndex >= 0) {{
-                shapes.splice(selectedIndex, 1);
-                selectedIndex = -1;
-                hoverIndex = -1;
-                draw();
-              }}
-              return;
-            }}
-            if (tool === "clear") {{
-              if (shapes.length && confirm("Delete all drawings on this chart?")) {{
-                shapes.length = 0;
-                selectedIndex = -1;
-                hoverIndex = -1;
-                draft = null;
-                draw();
-              }}
-              return;
-            }}
-            activateTool(tool);
-          }});
-        }});
-        overlay.addEventListener("mousedown", (event) => {{
-          if (currentTool === "pan") return;
-          const point = getPoint(event);
-          if (currentTool === "select") {{
-            selectedIndex = hitTest(point);
-            if (selectedIndex >= 0) {{
-              const s = shapes[selectedIndex];
-              dragState = {{ type: "move", start: point, original: {{ ...s }} }};
-              overlay.style.cursor = "grabbing";
-            }}
-            draw();
-            return;
-          }}
-          if (currentTool === "hline") {{
-            draft = {{ tool: "hline", y: point.y }};
-          }} else {{
-            draft = {{ tool: currentTool, x1: point.x, y1: point.y, x2: point.x, y2: point.y }};
-          }}
-          dragState = {{ type: "draw", start: point }};
-          draw();
-        }});
-        overlay.addEventListener("mousemove", (event) => {{
-          if (currentTool === "pan") return;
-          const point = getPoint(event);
-          if (dragState && dragState.type === "draw" && draft) {{
-            if (draft.tool === "hline") draft.y = point.y;
-            else {{ draft.x2 = point.x; draft.y2 = point.y; }}
-            draw();
-            return;
-          }}
-          if (dragState && dragState.type === "move" && selectedIndex >= 0) {{
-            const dx = point.x - dragState.start.x;
-            const dy = point.y - dragState.start.y;
-            shapes[selectedIndex] = {{ ...dragState.original }};
-            moveShape(shapes[selectedIndex], dx, dy);
-            draw();
-            return;
-          }}
-          hoverIndex = currentTool === "select" ? hitTest(point) : -1;
-          overlay.style.cursor = currentTool === "select" && hoverIndex >= 0 ? "grab" : currentTool === "select" ? "default" : "crosshair";
-          draw();
-        }});
-        window.addEventListener("mouseup", () => {{
-          if (dragState && dragState.type === "draw" && draft) {{
-            const valid = draft.tool === "hline" || Math.hypot(draft.x2 - draft.x1, draft.y2 - draft.y1) > 8;
-            if (valid) {{
-              shapes.push(draft);
-              selectedIndex = shapes.length - 1;
-              activateTool("select");
-            }}
-          }}
-          draft = null;
-          dragState = null;
-          if (currentTool === "select") overlay.style.cursor = selectedIndex >= 0 ? "grab" : "default";
-          draw();
-        }});
-        window.addEventListener("keydown", (event) => {{
-          if ((event.key === "Delete" || event.key === "Backspace") && selectedIndex >= 0) {{
-            shapes.splice(selectedIndex, 1);
-            selectedIndex = -1;
-            hoverIndex = -1;
-            draw();
-          }}
-          if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "z") {{
-            shapes.pop();
-            selectedIndex = Math.min(selectedIndex, shapes.length - 1);
-            draw();
-          }}
-        }});
-        chart.timeScale().fitContent();
-        resizeCanvas();
-        window.addEventListener("resize", () => {{
-          chart.applyOptions({{ width: mainEl.clientWidth }});
-          resizeCanvas();
-        }});
-        </script>
-        <style>
-        .pq-suite {{ font-family: Inter, system-ui, sans-serif; color: #243d55; }}
-        .suite-toolbar {{ display: flex; justify-content: space-between; gap: 16px; align-items: center; margin-bottom: 12px; }}
-        .suite-title {{ font-weight: 800; font-size: 16px; }}
-        .suite-subtitle {{ color: #5d6e7f; font-size: 12px; margin-top: 2px; }}
-        .tool-row {{ display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }}
-        .tool-row button {{ border: 1px solid #d8e0ea; background: #fff; color: #243d55; border-radius: 8px; padding: 7px 10px; cursor: pointer; font-weight: 700; }}
-        .tool-row button.active {{ background: #243d55; color: #fff; border-color: #243d55; }}
-        .suite-body {{ display: grid; grid-template-columns: minmax(0, 1fr) 220px; gap: 14px; }}
-        .suite-chart-wrap {{ position: relative; border: 1px solid #d8e0ea; border-radius: 8px; overflow: hidden; }}
-        .main-chart {{ height: 560px; width: 100%; }}
-        .draw-layer {{ position: absolute; inset: 0; pointer-events: none; z-index: 3; }}
-        .suite-side {{ border: 1px solid #d8e0ea; border-radius: 8px; padding: 10px; background: #f8fbfd; max-height: 560px; overflow: auto; }}
-        .side-title {{ font-weight: 800; font-size: 12px; margin: 6px 0; color: #243d55; }}
-        .suite-side label {{ display: block; font-size: 12px; margin: 7px 0; }}
-        .indicator-panes {{ display: grid; gap: 10px; margin-top: 12px; }}
-        .indicator-pane {{ position: relative; height: 150px; border: 1px solid #d8e0ea; border-radius: 8px; overflow: hidden; }}
-        .pane-label {{ position: absolute; left: 10px; top: 6px; z-index: 2; font-size: 12px; font-weight: 800; background: rgba(255,255,255,.82); padding: 2px 6px; border-radius: 6px; }}
-        @media (max-width: 900px) {{ .suite-body {{ grid-template-columns: 1fr; }} .suite-side {{ max-height: none; }} }}
-        </style>
-        """,
-        height=860,
+        build_chart_suite_html(payload, component_key),
+        height=700,
+        scrolling=False,
     )
 
 
-@st.dialog("Chart Suite", width="large")
-def render_backtest_chart_suite_dialog(backtest_state: dict):
+def render_backtest_chart_suite_workspace(backtest_state: dict):
+    with st.container(key="chart_suite_back"):
+        if st.button("Back to results", key="close_chart_suite"):
+            st.session_state.chart_suite_open = False
+            st.session_state.pop("chart_suite_backtest_state", None)
+            st.session_state.pop("chart_suite_origin_mode", None)
+            st.rerun()
+
     if not backtest_state:
         st.info("No chart data available.")
         return
@@ -3019,10 +2932,11 @@ def render_backtest_chart_suite_dialog(backtest_state: dict):
     trades_df = backtest_state["trades_df"]
     backtester = load_backtester_module()
     payload = build_backtest_lightweight_payload(all_data_df, trades_df, strategy, results_df, backtester)
-    render_lightweight_backtest_suite(
-        payload,
-        component_key=f"dialog_{str(backtest_state.get('run_id', 'latest')).replace('-', '_')}",
-    )
+    with st.container(key="chart_suite_page"):
+        render_lightweight_backtest_suite(
+            payload,
+            component_key=f"workspace_{str(backtest_state.get('run_id', 'latest')).replace('-', '_')}",
+        )
 
 
 def render_strategy_tutorial():
@@ -3092,6 +3006,7 @@ def render_strategy_tutorial():
                 - `entry_if`
                 - `pause_if`
                 - `exit_if`
+                - `max_trades_per_setup` optional positive integer
                 - `risk_management` optional
                 - `active_conditions` optional
 
@@ -3268,6 +3183,11 @@ def render_strategy_tutorial():
                 - `trailing_tp.lock_in_pct: 0`
                 - `trailing_tp.hard_tp_pct: 8`
 
+                `max_trades_per_setup` raises or lowers the per-setup entry cap
+                only when the strategy deliberately imposes one. If omitted,
+                there is no engine-level count ceiling. Equity, margin, sizing,
+                and risk limits still apply.
+
                 Use `risk_management` for per-strategy SL / TP.
                 The daily / weekly / monthly loss guards close open trades and block new entries until the next period.
                 Use `active_conditions` for open-trade logic like scaling in or exiting while a setup is active.
@@ -3405,14 +3325,42 @@ def render_strategy_editor() -> str:
     ace_widget_key = f"strategy_json_editor_{editor_version}"
     fallback_widget_key = f"strategy_json_fallback_{editor_version}"
 
-    st.subheader("Strategy JSON Editor")
+    active_project = _active_dsl_project()
+    st.subheader(str(active_project.get("title", "Strategy")) if active_project else "Strategy")
+    clear_col, select_col, settings_col = st.columns([0.18, 0.18, 0.64])
+    with clear_col:
+        if st.button(
+            "Clear All",
+            key="dsl_editor_clear_all",
+            width="content",
+            disabled=not bool(st.session_state.strategy_json_text),
+        ):
+            replace_strategy_editor_text("")
+            st.rerun()
+    with select_col:
+        select_all_requested = st.button(
+            "Select All",
+            key="dsl_editor_select_all",
+            width="content",
+            disabled=not bool(st.session_state.strategy_json_text),
+        )
+    with settings_col:
+        with st.popover("Editor settings"):
+            template_name = st.selectbox(
+                "Template",
+                options=list(STRATEGY_TEMPLATES.keys()),
+                key="selected_template",
+            )
+            if st.button("Load template", key="dsl_load_template", use_container_width=True):
+                load_template_into_state(template_name)
+                st.rerun()
+            st.selectbox(
+                "Theme",
+                options=list(EDITOR_THEMES.keys()),
+                key="selected_editor_theme",
+            )
     selected_theme = st.session_state.selected_editor_theme
     theme_config = EDITOR_THEMES[selected_theme]
-    st.caption(
-        "Edit the JSON directly. Templates load valid starting points, and the editor "
-        f"uses JSON syntax highlighting when the Ace component is available. "
-        f"Current theme: `{selected_theme}`."
-    )
 
     ace_editor = get_ace_editor()
     if ace_editor is not None:
@@ -3433,6 +3381,35 @@ def render_strategy_editor() -> str:
         )
         if editor_value is not None:
             st.session_state.strategy_json_text = editor_value
+        if select_all_requested:
+            components.html(
+                """
+                <script>
+                function selectEditorContents() {
+                  const parentDoc = window.parent.document;
+                  const documents = [parentDoc];
+                  parentDoc.querySelectorAll("iframe").forEach((frame) => {
+                    try { if (frame.contentDocument) documents.push(frame.contentDocument); } catch (_) {}
+                  });
+                  for (const doc of documents) {
+                    const aceNode = doc.querySelector(".ace_editor");
+                    if (aceNode && aceNode.env && aceNode.env.editor) {
+                      aceNode.env.editor.focus();
+                      aceNode.env.editor.selectAll();
+                      return true;
+                    }
+                  }
+                  return false;
+                }
+                let attempts = 0;
+                const timer = setInterval(() => {
+                  attempts += 1;
+                  if (selectEditorContents() || attempts >= 20) clearInterval(timer);
+                }, 50);
+                </script>
+                """,
+                height=0,
+            )
         return st.session_state.strategy_json_text
 
     st.warning(
@@ -3447,6 +3424,17 @@ def render_strategy_editor() -> str:
         key=fallback_widget_key,
     )
     st.session_state.strategy_json_text = editor_value
+    if select_all_requested:
+        components.html(
+            """
+            <script>
+            const textareas = window.parent.document.querySelectorAll('[data-testid="stTextArea"] textarea');
+            const textarea = textareas[textareas.length - 1];
+            if (textarea) { textarea.focus(); textarea.select(); }
+            </script>
+            """,
+            height=0,
+        )
     return editor_value
 
 
@@ -3455,26 +3443,36 @@ def render_dsl_copilot(current_code: str):
         input_widget_key = f"dsl_copilot_input_widget_{st.session_state.dsl_copilot_input_version}"
 
         st.subheader("DSL Copilot")
-        st.caption(
-            "Ask the assistant to explain, debug, or rewrite the strategy JSON. "
-            "It reads the current editor content and can propose a full replacement."
-        )
+        st.caption("Ask for any change.")
 
-        header_left, header_right = st.columns([1, 1])
+        header_left, header_right = st.columns([1.15, 0.85])
         with header_left:
-            st.caption(
-                f"Model: `{st.session_state.selected_llm_model}` | "
-                f"Reasoning: `{st.session_state.selected_reasoning_effort}`"
-            )
+            with st.popover("Model settings"):
+                st.selectbox(
+                    "Model",
+                    options=list(LLM_MODEL_OPTIONS.keys()),
+                    key="selected_llm_model",
+                )
+                st.selectbox(
+                    "Reasoning",
+                    options=list(REASONING_EFFORT_OPTIONS.keys()),
+                    key="selected_reasoning_effort",
+                )
+                st.selectbox(
+                    "Capabilities",
+                    options=list(CAPABILITY_MODE_LABELS),
+                    format_func=lambda value: CAPABILITY_MODE_LABELS[value],
+                    key="strategy_capability_mode",
+                    help=(
+                        "Normal preserves the compact DSL. Advanced functions adds named "
+                        "price-action features. Portfolio mode additionally adds named books, "
+                        "order groups, causal portfolio state, and coordinated multi-asset orders."
+                    ),
+                )
         with header_right:
             if st.button("Clear Chat", use_container_width=True, key="dsl_copilot_clear_chat"):
                 clear_dsl_copilot_state()
                 st.rerun()
-
-        if not st.session_state.dsl_copilot_messages:
-            st.info(
-                "Try: `Add a trailing take profit at 2 percent and keep the entry logic unchanged.`"
-            )
 
         for idx, message in enumerate(st.session_state.dsl_copilot_messages):
             role = "assistant" if message["role"] == "assistant" else "user"
@@ -3485,6 +3483,32 @@ def render_dsl_copilot(current_code: str):
                 if change_summary:
                     st.caption(change_summary)
                 updated_code = str(message.get("updated_code", "")).strip()
+                replacements = message.get("replacements", [])
+                replacements = replacements if isinstance(replacements, list) else []
+                if replacements:
+                    with st.expander("Proposed changes", expanded=True):
+                        for replacement_index, replacement in enumerate(replacements, start=1):
+                            if len(replacements) > 1:
+                                st.caption(f"Change {replacement_index}")
+                            st.markdown("**Remove**")
+                            st.code(str(replacement.get("old_code", "")), language="json")
+                            st.markdown("**Replace with**")
+                            st.code(str(replacement.get("new_code", "")), language="json")
+                    if st.button(
+                        "Apply Changes",
+                        use_container_width=True,
+                        key=f"dsl_copilot_apply_patch_{idx}",
+                    ):
+                        try:
+                            patched_code = apply_dsl_replacements(
+                                st.session_state.strategy_json_text,
+                                replacements,
+                            )
+                            replace_strategy_editor_text(patched_code)
+                            _save_active_dsl_project()
+                            st.rerun()
+                        except (TypeError, ValueError, json.JSONDecodeError) as exc:
+                            st.error(str(exc))
                 if updated_code:
                     with st.expander("Proposed Strategy JSON", expanded=False):
                         st.code(updated_code, language="json")
@@ -3500,7 +3524,7 @@ def render_dsl_copilot(current_code: str):
             "Copilot Chat",
             height=140,
             key=input_widget_key,
-            placeholder="Ask for a change, a fix, or an explanation of the current DSL code.",
+            placeholder="Ask for any change...",
         )
 
         if st.button("Send To Copilot", type="primary", use_container_width=True, key="dsl_copilot_send"):
@@ -3520,17 +3544,22 @@ def render_dsl_copilot(current_code: str):
                         conversation=st.session_state.dsl_copilot_messages,
                         model_name=st.session_state.selected_llm_model,
                         reasoning_effort=st.session_state.selected_reasoning_effort,
-                        advanced_features=bool(st.session_state.get("advanced_features_enabled", False)),
+                        capability_mode=str(
+                            st.session_state.get("strategy_capability_mode", CAPABILITY_NORMAL)
+                        ),
                     )
                 st.session_state.dsl_copilot_messages.append(
                     {
                         "role": "assistant",
                         "content": assistant_response["reply_markdown"],
                         "change_summary": assistant_response["change_summary"],
+                        "edit_mode": assistant_response["edit_mode"],
+                        "replacements": assistant_response["replacements"],
                         "updated_code": assistant_response["updated_code"],
                     }
                 )
                 st.session_state.dsl_copilot_input_version += 1
+                _save_active_dsl_project()
                 st.rerun()
 
 
@@ -3635,44 +3664,357 @@ def render_retry_panel() -> bool:
         return st.button("Retry Strategy", use_container_width=True, key="retry_strategy_button")
 
 
-def render_natural_language_chat_workspace():
-    chat = _active_nl_chat()
+def current_evaluation_config() -> dict:
+    return normalize_evaluation_config(
+        calibration_enabled=bool(st.session_state.get("calibration_enabled", True)),
+        calibration_percent=int(
+            st.session_state.get(
+                "calibration_percent",
+                DEFAULT_CALIBRATION_PERCENT,
+            )
+        ),
+        test_window=tuple(
+            st.session_state.get("test_window_percent", DEFAULT_TEST_WINDOW)
+        ),
+    )
 
+
+def reset_evaluation_config() -> None:
+    st.session_state.calibration_enabled = True
+    st.session_state.calibration_percent = DEFAULT_CALIBRATION_PERCENT
+    st.session_state.test_window_percent = DEFAULT_TEST_WINDOW
+
+
+def render_evaluation_controls(prefix: str) -> None:
+    calibration_enabled = st.toggle(
+        "Use adaptive calibration period",
+        key="calibration_enabled",
+        help=(
+            "Blocks entries during an initial part of the fetched history while causal "
+            "event counters and adaptive statistics accumulate observations."
+        ),
+    )
+    calibration_percent = st.slider(
+        "Calibration history",
+        min_value=MIN_CALIBRATION_PERCENT,
+        max_value=MAX_CALIBRATION_PERCENT,
+        step=1,
+        key="calibration_percent",
+        disabled=not calibration_enabled,
+        format="%d%%",
+    )
+    if calibration_enabled:
+        st.caption(
+            f"Entries are paused through the first {calibration_percent}% while every "
+            "causal feature continues updating. No LLM or hidden model is trained."
+        )
+    else:
+        st.caption("No external calibration pause will be added.")
+
+    test_window = st.slider(
+        "Walk-forward test window",
+        min_value=MIN_TEST_WINDOW_PERCENT,
+        max_value=MAX_TEST_WINDOW_PERCENT,
+        step=1,
+        key="test_window_percent",
+        format="%d%%",
+    )
+    st.caption(
+        f"Test rows: {int(test_window[0])}% → {int(test_window[1])}%. Full history is "
+        "fetched and compiled first; rows outside this window are omitted only afterward."
+    )
+    if calibration_enabled and int(test_window[0]) <= int(calibration_percent):
+        if int(test_window[1]) <= int(calibration_percent):
+            st.warning("The selected window is entirely inside calibration, so entries will remain paused.")
+        else:
+            st.caption("The part of this window that overlaps calibration will remain entry-paused.")
+
+    st.button(
+        "Reset data window",
+        key=f"{prefix}_reset_evaluation",
+        use_container_width=True,
+        disabled=bool(
+            calibration_enabled
+            and int(calibration_percent) == DEFAULT_CALIBRATION_PERCENT
+            and tuple(int(value) for value in test_window) == DEFAULT_TEST_WINDOW
+        ),
+        on_click=reset_evaluation_config,
+    )
+
+
+def _research_result_state(
+    result,
+    *,
+    narration: dict | None = None,
+    narration_error: str = "",
+) -> dict:
+    state = {
+        "answer": result.answer,
+        "research": copy.deepcopy(result.research),
+        "rows": int(len(result.compiled_frame)),
+        "studies": [
+            {
+                "id": study["id"],
+                "anchor": study["anchor"],
+                "event_count": study["event_count"],
+                "baseline_count": study["baseline_count"],
+                "horizon": study["horizon"],
+                "events": study["events"].copy(),
+                "observations": study["observations"].copy(),
+                "baseline_observations": study["baseline_observations"].copy(),
+                "summary": study["summary"].copy(),
+                "survival": study["survival"].copy(),
+            }
+            for study in result.studies
+        ],
+    }
+    if isinstance(narration, dict):
+        state["narration"] = copy.deepcopy(narration)
+    if narration_error:
+        state["narration_error"] = str(narration_error)
+    return state
+
+
+def _render_research_result(result_state: dict, message_key: str) -> None:
+    answer = str(result_state.get("answer", "")).strip()
+    narration = result_state.get("narration")
+    if isinstance(narration, dict):
+        st.markdown(narration_markdown(narration))
+    else:
+        st.markdown(
+            "The one-sentence historical summary was unavailable; the deterministic "
+            "audit remains available below."
+        )
+    narration_error = str(result_state.get("narration_error", "")).strip()
+    if answer:
+        with st.expander("Deterministic statistical audit", expanded=False):
+            st.markdown(answer)
+            if narration_error:
+                st.caption(f"Summary error: {narration_error}")
+    research = result_state.get("research")
+    if isinstance(research, dict):
+        with st.expander("Research DSL · exact definition", expanded=False):
+            st.code(pretty_json(research), language="json")
+            st.download_button(
+                "Download DSL",
+                data=pretty_json(research).encode("utf-8"),
+                file_name=f"{research.get('research_id', 'research')}.json",
+                mime="application/json",
+                key=f"research_dsl_download_{message_key}",
+            )
+    for study_index, study in enumerate(result_state.get("studies", [])):
+        with st.expander(
+            f"Evidence · {study.get('id', 'study')} · {study.get('event_count', 0)} events",
+            expanded=False,
+        ):
+            metric_columns = st.columns(3)
+            metric_columns[0].metric("Event observations", int(study.get("event_count", 0)))
+            metric_columns[1].metric("Baseline dates", int(study.get("baseline_count", 0)))
+            metric_columns[2].metric("Maximum horizon", f"{int(study.get('horizon', 0))} bars")
+            summary = study.get("summary")
+            if isinstance(summary, pd.DataFrame) and not summary.empty:
+                st.markdown("**Statistical summary**")
+                st.dataframe(summary, hide_index=True, use_container_width=True)
+            survival = study.get("survival")
+            if isinstance(survival, pd.DataFrame) and not survival.empty:
+                st.markdown("**Time-to-event survival table**")
+                st.dataframe(survival, hide_index=True, use_container_width=True)
+            events = study.get("events")
+            if isinstance(events, pd.DataFrame) and not events.empty:
+                st.markdown("**Event timestamps and causal context**")
+                st.dataframe(events, hide_index=True, use_container_width=True, height=240)
+                st.download_button(
+                    "Download events CSV",
+                    data=events.to_csv(index=False).encode("utf-8"),
+                    file_name=f"{study.get('id', 'study')}_events.csv",
+                    mime="text/csv",
+                    key=f"research_events_download_{message_key}_{study_index}",
+                )
+            observations = study.get("observations")
+            if isinstance(observations, pd.DataFrame) and not observations.empty:
+                st.markdown("**Collected outcomes**")
+                st.dataframe(
+                    observations,
+                    hide_index=True,
+                    use_container_width=True,
+                    height=240,
+                )
+                st.download_button(
+                    "Download observations CSV",
+                    data=observations.to_csv(index=False).encode("utf-8"),
+                    file_name=f"{study.get('id', 'study')}_observations.csv",
+                    mime="text/csv",
+                    key=f"research_observations_download_{message_key}_{study_index}",
+                )
+
+
+def _process_pending_research() -> None:
+    prompt = str(st.session_state.get("pending_research_message", "")).strip()
+    if not prompt:
+        return
+    st.session_state.pending_research_message = ""
+    generated = None
+    status = st.status("Answering from market history…", expanded=False)
+    try:
+        status.write("Translating the question into deterministic Research DSL.")
+        backtester = load_backtester_module()
+        generated = request_research(
+            backtester,
+            prompt,
+            st.session_state.selected_llm_model,
+            st.session_state.selected_reasoning_effort,
+        )
+        status.write("Finding causal events and collecting forward observations.")
+        result, generated, was_repaired = run_research_with_repair(
+            backtester,
+            generated,
+            prompt,
+            st.session_state.selected_llm_model,
+            st.session_state.selected_reasoning_effort,
+        )
+        if was_repaired:
+            status.write("Repaired one invalid DSL detail automatically and reran the study.")
+        status.write("Independently reading the executed DSL and results.")
+        narration = None
+        narration_error = ""
+        try:
+            narration = request_research_explanation(backtester, result)
+        except Exception as exc:
+            narration_error = str(exc)
+        append_research_message(
+            "assistant",
+            "",
+            research_result=_research_result_state(
+                result,
+                narration=narration,
+                narration_error=narration_error,
+            ),
+        )
+        status.update(label="Research complete", state="complete", expanded=False)
+    except ResearchSafetyError as exc:
+        append_research_message(
+            "assistant",
+            f"**Historical research only**\n\n{exc}",
+        )
+        status.update(label="Question blocked", state="error", expanded=False)
+    except Exception as exc:
+        failure_details = {}
+        if isinstance(generated, dict) and isinstance(generated.get("research_dsl"), dict):
+            failure_details["research_dsl"] = copy.deepcopy(generated["research_dsl"])
+        append_research_message(
+            "assistant",
+            (
+                "**Research failed**\n\n"
+                "The question could not be compiled or measured as written. "
+                f"Technical detail: `{exc}`"
+            ),
+            **failure_details,
+        )
+        status.update(label="Research failed", state="error", expanded=True)
+
+
+def render_research_workspace() -> None:
+    _process_pending_research()
+    chat = _active_research_chat()
     with st.container(key="nl_chat_model_bar"):
-        with st.popover("Model settings", use_container_width=True):
+        with st.popover("Research model", use_container_width=True):
             selected_model = st.selectbox(
                 "Model",
                 options=list(LLM_MODEL_OPTIONS.keys()),
                 key="selected_llm_model",
             )
             st.caption(LLM_MODEL_OPTIONS[selected_model])
-            selected_reasoning_effort = st.selectbox(
+            selected_reasoning = st.selectbox(
                 "Reasoning",
                 options=list(REASONING_EFFORT_OPTIONS.keys()),
                 key="selected_reasoning_effort",
             )
-            st.caption(REASONING_EFFORT_OPTIONS[selected_reasoning_effort])
-            st.toggle(
-                "Advanced price-action features",
-                key="advanced_features_enabled",
-                help=(
-                    "Lets the model create causal pivots, fitted structures, zones, gaps, "
-                    "motion measurements, and other named feature columns. Standard mode "
-                    "keeps the smaller original DSL prompt."
-                ),
+            st.caption(REASONING_EFFORT_OPTIONS[selected_reasoning])
+            st.caption(
+                "The model writes Research DSL. Numerical answers come from the deterministic engine."
             )
-            st.radio(
-                "Variants",
-                options=list(STRATEGY_VARIANT_OPTIONS),
-                key="selected_strategy_variant_count",
-                horizontal=True,
-            )
-            st.caption("Independent generations; the highest simulated-return variant is shown.")
-            memory_count = len(_strategy_memory_items())
-            st.caption(f"Memory: {memory_count}/{MAX_STRATEGY_ITERATION_MEMORY}")
-            if st.button("Clear Memory", use_container_width=True, key="clear_nl_chat_memory"):
-                clear_strategy_iteration_memory()
-                st.rerun()
+
+    with st.container(
+        key=f"research_chat_history_{chat['id']}",
+        height=900,
+        border=False,
+    ):
+        messages = chat.get("messages", [])
+        if not messages:
+            with st.chat_message("assistant", avatar=ai_chat_avatar()):
+                st.markdown(
+                    "**Ask a market question, not for a strategy.**  \n"
+                    "For example: *What usually happens to AAPL volatility after the "
+                    "60-day return correlation between NVDA and TSM falls below zero?* "
+                    "The answer appears first; its exact Research DSL and observations stay expandable."
+                )
+        for message_index, message in enumerate(messages):
+            role = "assistant" if message.get("role") == "assistant" else "user"
+            avatar = ai_chat_avatar() if role == "assistant" else user_chat_avatar()
+            with st.chat_message(role, avatar=avatar):
+                content = str(message.get("content", "")).strip()
+                if content:
+                    st.markdown(content)
+                result_state = message.get("research_result")
+                if isinstance(result_state, dict):
+                    _render_research_result(
+                        result_state,
+                        f"{chat['id']}_{message_index}",
+                    )
+    prompt = st.chat_input(
+        "Ask what happened before, during, or after a market event",
+        key=f"research_chat_input_{chat['id']}",
+    )
+    if prompt and str(prompt).strip():
+        prompt = str(prompt).strip()
+        compiler_prompt = build_research_followup_prompt(
+            prompt,
+            list(chat.get("messages", [])),
+        )
+        append_research_message("user", prompt)
+        st.session_state.pending_research_message = compiler_prompt
+        st.rerun()
+
+
+def render_natural_language_chat_workspace():
+    chat = _active_nl_chat()
+
+    with st.container(key="nl_chat_model_bar"):
+        model_col, evaluation_col = st.columns(2, gap="small")
+        with model_col:
+            with st.popover("Model settings", use_container_width=True):
+                selected_model = st.selectbox(
+                    "Model",
+                    options=list(LLM_MODEL_OPTIONS.keys()),
+                    key="selected_llm_model",
+                )
+                st.caption(LLM_MODEL_OPTIONS[selected_model])
+                selected_reasoning_effort = st.selectbox(
+                    "Reasoning",
+                    options=list(REASONING_EFFORT_OPTIONS.keys()),
+                    key="selected_reasoning_effort",
+                )
+                st.caption(REASONING_EFFORT_OPTIONS[selected_reasoning_effort])
+                st.selectbox(
+                    "Capabilities",
+                    options=list(CAPABILITY_MODE_LABELS),
+                    format_func=lambda value: CAPABILITY_MODE_LABELS[value],
+                    key="strategy_capability_mode",
+                    help=(
+                        "Normal keeps the current compact prompt. Advanced functions adds "
+                        "causal price-action features. Portfolio mode also enables books, "
+                        "order ladders, runtime exposure measurements, and coordinated "
+                        "multi-asset execution."
+                    ),
+                )
+                memory_count = len(_strategy_memory_items())
+                st.caption(f"Memory: {memory_count}/{MAX_STRATEGY_ITERATION_MEMORY}")
+                if st.button("Clear Memory", use_container_width=True, key="clear_nl_chat_memory"):
+                    clear_strategy_iteration_memory()
+                    st.rerun()
+        with evaluation_col:
+            with st.popover("Data & calibration", use_container_width=True):
+                render_evaluation_controls("nl")
 
     with st.container(
         key=f"nl_chat_history_{chat['id']}",
@@ -3776,8 +4118,13 @@ def build_signal_diagnostics(all_data_df: pd.DataFrame, trades_df: pd.DataFrame)
             "rows": 0,
             "entry_signals": 0,
             "pause_signals": 0,
+            "strategy_pause_signals": 0,
+            "calibration_pause_rows": 0,
             "exit_signals": 0,
             "entries_blocked_by_pause": 0,
+            "portfolio_rule_signals": 0,
+            "portfolio_group_signals": 0,
+            "portfolio_signals_blocked_by_pause": 0,
             "closed_trades": int(len(trades_df)) if isinstance(trades_df, pd.DataFrame) else 0,
         }
 
@@ -3794,13 +4141,40 @@ def build_signal_diagnostics(all_data_df: pd.DataFrame, trades_df: pd.DataFrame)
         "pause_allowed",
         pd.Series(False, index=all_data_df.index),
     ).fillna(False).astype(bool)
+    calibration_pause_series = all_data_df.get(
+        "__evaluation_pause",
+        pd.Series(False, index=all_data_df.index),
+    ).fillna(False).astype(bool)
+    effective_pause_series = pause_series | calibration_pause_series
+    portfolio_rule_columns = [
+        column for column in all_data_df.columns
+        if str(column).startswith("__portfolio_signal__")
+    ]
+    portfolio_group_columns = [
+        column for column in all_data_df.columns
+        if str(column).startswith("__portfolio_group__")
+    ]
+    portfolio_signal_series = pd.Series(False, index=all_data_df.index)
+    for column in portfolio_rule_columns + portfolio_group_columns:
+        portfolio_signal_series |= all_data_df[column].fillna(False).astype(bool)
 
     return {
         "rows": int(len(all_data_df)),
         "entry_signals": _count_bool_column("entry_allowed"),
-        "pause_signals": _count_bool_column("pause_allowed"),
+        "pause_signals": int(effective_pause_series.sum()),
+        "strategy_pause_signals": int(pause_series.sum()),
+        "calibration_pause_rows": int(calibration_pause_series.sum()),
         "exit_signals": _count_bool_column("exit_allowed"),
-        "entries_blocked_by_pause": int((entry_series & pause_series).sum()),
+        "entries_blocked_by_pause": int((entry_series & effective_pause_series).sum()),
+        "portfolio_rule_signals": int(
+            sum(_count_bool_column(column) for column in portfolio_rule_columns)
+        ),
+        "portfolio_group_signals": int(
+            sum(_count_bool_column(column) for column in portfolio_group_columns)
+        ),
+        "portfolio_signals_blocked_by_pause": int(
+            (portfolio_signal_series & effective_pause_series).sum()
+        ),
         "closed_trades": int(len(trades_df)) if isinstance(trades_df, pd.DataFrame) else 0,
     }
 
@@ -3836,6 +4210,53 @@ def resolve_strategy_item(
     )
 
 
+def build_evaluation_summary_frame(evaluation: dict) -> pd.DataFrame:
+    calibration_enabled = bool(evaluation.get("calibration_enabled", False))
+    calibration_percent = int(evaluation.get("calibration_percent", 0))
+    test_start = int(evaluation.get("test_start_percent", 1))
+    test_end = int(evaluation.get("test_end_percent", 100))
+    paused_in_window = int(evaluation.get("paused_rows_in_window", 0))
+    portfolio_shadow = bool(evaluation.get("portfolio_shadow_calibration", False))
+    return pd.DataFrame(
+        [
+            {
+                "Stage": "Fetched and compiled",
+                "Range": "1% → 100%",
+                "Rows": int(evaluation.get("full_rows", 0)),
+                "Start": evaluation.get("full_start"),
+                "End": evaluation.get("full_end"),
+                "Execution": "Features only until window selection",
+            },
+            {
+                "Stage": "Adaptive calibration",
+                "Range": f"First {calibration_percent}%" if calibration_enabled else "Off",
+                "Rows": int(evaluation.get("calibration_rows", 0)),
+                "Start": evaluation.get("full_start") if calibration_enabled else None,
+                "End": evaluation.get("calibration_end"),
+                "Execution": (
+                    "Shadow portfolio measured, then reset"
+                    if portfolio_shadow
+                    else "Entries paused"
+                    if calibration_enabled
+                    else "No calibration gate"
+                ),
+            },
+            {
+                "Stage": "Selected test window",
+                "Range": f"{test_start}% → {test_end}%",
+                "Rows": int(evaluation.get("selected_rows", 0)),
+                "Start": evaluation.get("selected_start"),
+                "End": evaluation.get("selected_end"),
+                "Execution": (
+                    f"{paused_in_window} calibration rows paused"
+                    if paused_in_window
+                    else "Entries follow strategy and risk rules"
+                ),
+            },
+        ]
+    )
+
+
 def render_backtest_results(backtest_state: dict, *, chat_mode: bool = False):
     if not backtest_state:
         return
@@ -3847,15 +4268,16 @@ def render_backtest_results(backtest_state: dict, *, chat_mode: bool = False):
     trades_df = backtest_state["trades_df"]
     curve_df = backtest_state["curve_df"]
     metrics = backtest_state["metrics"]
-    variant_results = backtest_state.get("variant_results", [])
-    prompt_robustness = backtest_state.get("prompt_robustness", {})
-    best_variant_index = int(backtest_state.get("best_variant_index", 1) or 1)
+    portfolio_state = backtest_state.get("portfolio_state")
+    evaluation = backtest_state.get("evaluation", {})
+    window_evaluation = evaluation.get("headline_period") == "selected_test_window"
+    headline_label = "Selected test window" if window_evaluation else "Full history"
     run_id = str(backtest_state.get("run_id", "latest"))
     source_mode = "Natural Language" if input_mode == "Natural Language" else "Strategy JSON"
     backtester = load_backtester_module()
     signal_diagnostics = build_signal_diagnostics(all_data_df, trades_df)
 
-    best_library_id = f"{run_id}_{best_variant_index}"
+    best_library_id = f"{run_id}_strategy"
     best_item = resolve_strategy_item(
         library_id=best_library_id,
         source_label=strategy.get("strategy_id", "Strategy"),
@@ -3867,7 +4289,7 @@ def render_backtest_results(backtest_state: dict, *, chat_mode: bool = False):
 
     st.markdown("<div class='pq-section-title'>Backtest Result</div>", unsafe_allow_html=True)
     st.markdown(
-        "<div class='pq-section-subtitle'>Simulation summary first, full audit trail below.</div>",
+        f"<div class='pq-section-subtitle'>{headline_label} simulation first, full audit trail below.</div>",
         unsafe_allow_html=True,
     )
     st.caption(
@@ -3878,6 +4300,11 @@ def render_backtest_results(backtest_state: dict, *, chat_mode: bool = False):
     with st.expander("View Strategy DSL", expanded=False):
         st.caption("This JSON is the executable strategy contract used by the backtester.")
         st.code(pretty_json(strategy), language="json")
+        if window_evaluation:
+            st.caption(
+                "Adaptive calibration and the selected test window are experiment settings, "
+                "not strategy logic, so they are intentionally kept outside this DSL."
+            )
 
     metric_shell = st.container(border=True)
     with metric_shell:
@@ -3887,6 +4314,12 @@ def render_backtest_results(backtest_state: dict, *, chat_mode: bool = False):
             st.caption(build_strategy_brief(strategy))
         with source_col:
             st.metric("Source", source_mode)
+            if window_evaluation:
+                st.caption(
+                    f"Calibration {int(evaluation.get('calibration_percent', 0))}% · "
+                    f"Window {int(evaluation.get('test_start_percent', 1))}%–"
+                    f"{int(evaluation.get('test_end_percent', 100))}%"
+                )
         with deploy_col:
             render_deploy_strategy_button(
                 strategy,
@@ -3899,37 +4332,81 @@ def render_backtest_results(backtest_state: dict, *, chat_mode: bool = False):
         sharpe_value = float(metrics.get("sharpe", np.nan))
         sharpe_text = "n/a" if np.isnan(sharpe_value) else f"{sharpe_value:.2f}"
         m1, m2, m3 = st.columns(3)
-        m1.metric("Simulated Return", f"{float(metrics['total_return_pct']):.2f}%")
-        m2.metric("Sharpe", sharpe_text)
-        m3.metric("Drawdown", f"{float(metrics['max_drawdown_pct']):.2f}%")
+        m1.metric(f"{headline_label} Return", f"{float(metrics['total_return_pct']):.2f}%")
+        m2.metric(f"{headline_label} Sharpe", sharpe_text)
+        m3.metric(f"{headline_label} Drawdown", f"{float(metrics['max_drawdown_pct']):.2f}%")
 
         aux1, aux2, aux3 = st.columns(3)
         aux1.metric("Final Equity", f"{float(metrics['final_equity']):.2f}")
         aux2.metric("Trades", str(int(metrics["total_trades"])))
         aux3.metric("Win Rate", f"{float(metrics['win_rate_pct']):.2f}%")
         if int(metrics["total_trades"]) == 0:
-            entry_signal_count = int(signal_diagnostics.get("entry_signals", 0))
-            blocked_entry_count = int(signal_diagnostics.get("entries_blocked_by_pause", 0))
+            is_portfolio = isinstance(strategy.get("portfolio"), dict)
+            entry_signal_count = (
+                int(signal_diagnostics.get("portfolio_rule_signals", 0))
+                + int(signal_diagnostics.get("portfolio_group_signals", 0))
+                if is_portfolio
+                else int(signal_diagnostics.get("entry_signals", 0))
+            )
+            blocked_entry_count = (
+                int(signal_diagnostics.get("portfolio_signals_blocked_by_pause", 0))
+                if is_portfolio
+                else int(signal_diagnostics.get("entries_blocked_by_pause", 0))
+            )
+            calibration_pause_count = int(
+                signal_diagnostics.get("calibration_pause_rows", 0)
+            )
+            pause_source = (
+                "the adaptive calibration gate or the strategy's `pause_if` rule"
+                if calibration_pause_count
+                else "the strategy's `pause_if` rule"
+            )
             if entry_signal_count <= 0:
                 st.warning(
-                    "No trades were generated because the compiled entry signal never became true in the available data."
+                    "No trades were generated because no compiled portfolio order signal became true."
+                    if is_portfolio
+                    else "No trades were generated because the compiled entry signal never became true in the available data."
                 )
             elif blocked_entry_count >= entry_signal_count:
                 st.warning(
-                    f"All {entry_signal_count} entry signals were blocked by `pause_if`. "
-                    "The strategy logic is contradictory or the pause rule is too broad."
+                    f"All {entry_signal_count} entry signals were blocked by {pause_source}. "
+                    "Inspect the calibration overlap and the strategy pause logic."
                 )
             else:
                 st.warning(
-                    "Entry signals were generated, but no closed trades were produced. "
-                    f"{blocked_entry_count} were blocked by `pause_if`. Check whether remaining "
-                    "signals stayed open or were blocked by sizing, margin, or risk rules."
+                    f"{'Portfolio order' if is_portfolio else 'Entry'} signals were generated, "
+                    "but no closed trades were produced. "
+                    f"{blocked_entry_count} were blocked by {pause_source}. Check whether remaining "
+                    "signals left pending orders, stayed open, or were blocked by sizing, "
+                    "equity, margin, or risk rules."
                 )
             d1, d2, d3, d4 = st.columns(4)
             d1.metric("Rows Tested", str(int(signal_diagnostics.get("rows", 0))))
-            d2.metric("Entry Signals", str(entry_signal_count))
+            d2.metric("Portfolio Signals" if is_portfolio else "Entry Signals", str(entry_signal_count))
             d3.metric("Pause Signals", str(int(signal_diagnostics.get("pause_signals", 0))))
             d4.metric("Exit Signals", str(int(signal_diagnostics.get("exit_signals", 0))))
+
+    if window_evaluation:
+        st.subheader("Adaptive Calibration / Test Window")
+        st.caption(
+            (
+                "All available history was fetched and compiled causally. Portfolio calibration "
+                "runs a shadow ledger, freezes requested exposure statistics, resets positions "
+                "and cash, and then simulates the selected window once."
+                if bool(evaluation.get("portfolio_shadow_calibration", False))
+                else
+                "All available history was fetched and compiled causally before this window was "
+                "selected. Calibration rows update adaptive features but block every entry path. "
+                "Rows outside the selected window are omitted from portfolio execution, while "
+                "their earlier causal feature history remains available. This does not train an "
+                "LLM or hidden predictive model."
+            )
+        )
+        st.dataframe(
+            build_evaluation_summary_frame(evaluation),
+            use_container_width=True,
+            hide_index=True,
+        )
 
     preview_header_col, suite_button_col = st.columns([0.72, 0.28], vertical_alignment="center")
     with preview_header_col:
@@ -3942,12 +4419,15 @@ def render_backtest_results(backtest_state: dict, *, chat_mode: bool = False):
             use_container_width=True,
             key=f"open_chart_suite_{run_id}",
         ):
-            render_backtest_chart_suite_dialog(backtest_state)
+            st.session_state.chart_suite_open = True
+            st.session_state.chart_suite_backtest_state = backtest_state
+            st.session_state.chart_suite_origin_mode = st.session_state.get("workspace_mode")
+            st.rerun()
 
     chart_left, chart_right = st.columns(2, gap="medium")
     with chart_left:
         with st.container(border=True):
-            st.caption("EQUITY CURVE")
+            st.caption(f"{headline_label.upper()} EQUITY CURVE")
             st.plotly_chart(
                 build_equity_figure(curve_df, compact=True),
                 use_container_width=True,
@@ -3956,7 +4436,7 @@ def render_backtest_results(backtest_state: dict, *, chat_mode: bool = False):
             )
     with chart_right:
         with st.container(border=True):
-            st.caption("TRADE PREVIEW")
+            st.caption(f"{headline_label.upper()} TRADE PREVIEW")
             st.plotly_chart(
                 build_backtest_market_preview_figure(
                     all_data_df,
@@ -3969,52 +4449,53 @@ def render_backtest_results(backtest_state: dict, *, chat_mode: bool = False):
                 key=f"backtest_market_{run_id}",
             )
 
-    st.subheader("Robustness")
-    if input_mode == "Natural Language":
-        successful_variants = [
-            variant for variant in variant_results if not variant.get("error") and variant.get("metrics") is not None
-        ]
-        winner_variant = next(
-            (variant for variant in variant_results if int(variant["variant_index"]) == best_variant_index),
-            None,
-        )
-        r1, r2, r3, r4 = st.columns(4)
-        r1.metric("Prompt Robustness", f"{float(prompt_robustness.get('score', 0.0)):.0f}/100")
-        r2.metric("Return Consistency", f"{float(prompt_robustness.get('return_consistency_pct', 0.0)):.0f}/100")
-        r3.metric("Drawdown Consistency", f"{float(prompt_robustness.get('drawdown_consistency_pct', 0.0)):.0f}/100")
-        r4.metric("Volatility Consistency", f"{float(prompt_robustness.get('volatility_consistency_pct', 0.0)):.0f}/100")
-        st.caption(
-            str(prompt_robustness.get("summary", "")).strip()
-            or "Higher means independently generated variants behaved more like the selected variant."
-        )
-        st.caption(
-            f"Variants tested: `{len(variant_results)}` | Successful: `{len(successful_variants)}` | "
-            "Selected by highest simulated return: "
-            f"`{winner_variant['label'] if winner_variant is not None else 'n/a'}`"
-        )
-        if len(variant_results) == 1:
-            st.caption("A single generated strategy cannot prove robustness. Use 3 or 7 variants for a stronger sample.")
-    else:
-        st.caption("Robustness scores are available in Natural Language mode with multiple generated variants.")
-
-    deploy_col, deploy_note_col = st.columns([0.3, 0.7])
-    with deploy_col:
-        render_deploy_strategy_button(
-            strategy,
-            button_key=f"deploy_after_robustness_{run_id}",
-            source_label=strategy.get("strategy_id", "Strategy"),
-            button_label="Deploy To Live",
-            library_id=best_library_id,
-        )
-    with deploy_note_col:
-        st.caption(
-            "Deploy sends this strategy to the Live Terminal using the Coinbase product and interval selected in the sidebar."
-        )
-
     if not chat_mode:
         render_result_review_panel(run_id)
 
     with st.expander("Advanced Results", expanded=False):
+        if isinstance(portfolio_state, dict):
+            with st.expander("Portfolio Books and Orders", expanded=True):
+                books = portfolio_state.get("books", {})
+                if books:
+                    book_frame = pd.DataFrame(
+                        [
+                            {"Book": name, **details}
+                            for name, details in books.items()
+                        ]
+                    )
+                    st.dataframe(book_frame, use_container_width=True, hide_index=True)
+                groups = portfolio_state.get("groups", {})
+                if groups:
+                    group_frame = pd.DataFrame(
+                        [
+                            {
+                                "Group": name,
+                                "Orders": len(details.get("order_ids", [])),
+                                "Filled": len(details.get("filled_ids", [])),
+                                "Filled notional": float(details.get("filled_notional", 0.0)),
+                                "Activated at": details.get("activation_i"),
+                                "Completed at": details.get("completed_i"),
+                            }
+                            for name, details in groups.items()
+                        ]
+                    )
+                    st.dataframe(group_frame, use_container_width=True, hide_index=True)
+                orders = portfolio_state.get("orders", [])
+                if orders:
+                    order_frame = pd.DataFrame(orders)
+                    preferred_columns = [
+                        "id", "source_id", "group_id", "book", "side", "order_type",
+                        "status", "submitted_i", "fill_i", "limit_price", "fill_price",
+                        "filled_qty", "notional", "target_fraction",
+                    ]
+                    st.dataframe(
+                        order_frame[
+                            [column for column in preferred_columns if column in order_frame.columns]
+                        ],
+                        use_container_width=True,
+                        hide_index=True,
+                    )
+
         with st.expander("Signal Diagnostics", expanded=True if int(metrics["total_trades"]) == 0 else False):
             st.dataframe(
                 pd.DataFrame([signal_diagnostics]),
@@ -4057,50 +4538,8 @@ def render_backtest_results(backtest_state: dict, *, chat_mode: bool = False):
                 show_deploy=True,
             )
 
-        if input_mode == "Natural Language":
-            st.markdown("**Variant Summary And Details**")
-            variant_summary_frame = build_variant_summary_frame(
-                variant_results,
-                best_variant_index,
-                prompt_robustness.get("per_variant_scores", {}),
-            )
-            st.dataframe(variant_summary_frame, use_container_width=True, hide_index=True)
-
-            for variant in sorted(variant_results, key=lambda item: int(item["variant_index"])):
-                is_winner = int(variant["variant_index"]) == best_variant_index
-                variant_title = variant["label"] + (" (Highest simulated return)" if is_winner else "")
-                variant_strategy = variant.get("strategy") or variant.get("generated_strategy_json")
-                confidence_vs_winner = prompt_robustness.get("per_variant_scores", {}).get(
-                    int(variant["variant_index"]),
-                    np.nan,
-                )
-                with st.expander(variant_title, expanded=False):
-                    if np.isfinite(float(confidence_vs_winner)):
-                        st.caption(f"Similarity to selected variant: `{float(confidence_vs_winner):.0f}/100`")
-                    if variant.get("error"):
-                        st.error(variant["error"])
-                    elif variant_strategy is not None:
-                        variant_metrics = variant.get("metrics") or {}
-                        metric_cols = st.columns(4)
-                        metric_cols[0].metric("Return", f"{float(variant_metrics.get('total_return_pct', 0.0)):.2f}%")
-                        metric_cols[1].metric("Drawdown", f"{float(variant_metrics.get('max_drawdown_pct', 0.0)):.2f}%")
-                        variant_sharpe = float(variant_metrics.get("sharpe", np.nan))
-                        metric_cols[2].metric("Sharpe", "n/a" if np.isnan(variant_sharpe) else f"{variant_sharpe:.2f}")
-                        metric_cols[3].metric("Trades", str(int(variant_metrics.get("total_trades", 0))))
-                        st.code(pretty_json(variant_strategy), language="json")
-                    elif variant.get("raw_response_text"):
-                        st.code(variant["raw_response_text"], language="json")
-
         with st.expander("Execution Logs", expanded=False):
-            best_variant = next(
-                (
-                    variant
-                    for variant in variant_results
-                    if int(variant["variant_index"]) == best_variant_index
-                ),
-                None,
-            )
-            logs_text = str((best_variant or {}).get("logs_text", "")).strip()
+            logs_text = str(backtest_state.get("logs_text", "")).strip()
             if logs_text:
                 st.code(logs_text)
             else:
@@ -4826,6 +5265,18 @@ def _education_role_icon(role: str) -> Path:
 
 
 def render_education_workspace():
+    should_scroll_to_top = bool(st.session_state.pop("education_scroll_to_top", False))
+    st.markdown('<div id="pq-education-workspace-top"></div>', unsafe_allow_html=True)
+    if should_scroll_to_top:
+        components.html(
+            """
+            <script>
+            const target = window.parent.document.getElementById("pq-education-workspace-top");
+            if (target) target.scrollIntoView({behavior: "instant", block: "start"});
+            </script>
+            """,
+            height=0,
+        )
     completed = _education_completed_ids()
     chapter_ids = [chapter["id"] for chapter in EDUCATION_CHAPTERS]
     selected_id = st.session_state.get("education_chapter_id", chapter_ids[0])
@@ -4843,7 +5294,7 @@ def render_education_workspace():
     with title_col:
         st.markdown("<div class='pq-section-title'>PocketQuant Education</div>", unsafe_allow_html=True)
         st.markdown(
-            "<div class='pq-section-subtitle'>Start in one minute, learn the complete DSL, then use every registered feature deliberately.</div>",
+            "<div class='pq-section-subtitle'>Start in one minute, learn the complete DSL, then use every registered feature and portfolio-state function deliberately.</div>",
             unsafe_allow_html=True,
         )
     st.warning(
@@ -4862,24 +5313,25 @@ def render_education_workspace():
             )
         ]
         with st.container(border=True):
-            st.subheader("Indicator & feature lookup")
+            st.subheader("Indicator, feature & portfolio-state lookup")
             if reference_matches:
-                selected_reference_name = st.selectbox(
+                reference_options = {
+                    f"{entry['name']} — {entry['kind']}": entry
+                    for entry in reference_matches
+                }
+                selected_reference_label = st.selectbox(
                     "Matching functions",
-                    [entry["name"] for entry in reference_matches],
+                    list(reference_options),
                     key="education_reference_match",
                 )
-                selected_reference = next(
-                    entry for entry in reference_matches
-                    if entry["name"] == selected_reference_name
-                )
+                selected_reference = reference_options[selected_reference_label]
                 st.caption(selected_reference["kind"].upper())
                 st.markdown(f"### `{selected_reference['name']}`")
                 st.code(selected_reference["signature"], language=None)
                 st.write(selected_reference["description"])
                 st.markdown(selected_reference["usage"])
             else:
-                st.info("No indicator or feature matches this search.")
+                st.info("No indicator, feature, or portfolio-state function matches this search.")
 
     with st.container(border=True):
         st.caption(
@@ -4906,6 +5358,7 @@ def render_education_workspace():
                     use_container_width=True,
                 ):
                     st.session_state.pending_education_chapter_id = target_chapter_id
+                    st.session_state.education_scroll_to_top = True
                     st.rerun()
 
     with st.container(border=True):
@@ -4923,6 +5376,7 @@ def render_education_workspace():
     with previous_col:
         if st.button("Previous chapter", disabled=chapter_index == 0, use_container_width=True):
             st.session_state.pending_education_chapter_id = chapter_ids[chapter_index - 1]
+            st.session_state.education_scroll_to_top = True
             st.rerun()
     with next_col:
         if st.button(
@@ -4931,6 +5385,7 @@ def render_education_workspace():
             use_container_width=True,
         ):
             st.session_state.pending_education_chapter_id = chapter_ids[chapter_index + 1]
+            st.session_state.education_scroll_to_top = True
             st.rerun()
 
 
@@ -4946,25 +5401,38 @@ if pending_education_chapter_id:
         st.session_state.education_chapter_id = pending_education_chapter_id
 
 pending_workspace_mode = st.session_state.pop("pending_workspace_mode", None)
-if pending_workspace_mode in {"DSL Coding", "Natural Language", "Live Terminal", "Education"}:
+if pending_workspace_mode in {"DSL Coding", "Natural Language", "Research", "Live Terminal", "Education"}:
     st.session_state.workspace_mode = pending_workspace_mode
 
 with st.container(key="workspace_mode_switch_shell"):
     app_mode = st.segmented_control(
         "Workspace",
-        options=["DSL Coding", "Natural Language", "Live Terminal", "Education"],
+        options=["DSL Coding", "Natural Language", "Research", "Live Terminal", "Education"],
         key="workspace_mode",
         label_visibility="collapsed",
     )
 input_mode = "Strategy JSON" if app_mode == "DSL Coding" else app_mode
 
+if st.session_state.get("chart_suite_open"):
+    chart_origin_mode = st.session_state.get("chart_suite_origin_mode")
+    if chart_origin_mode and app_mode != chart_origin_mode:
+        st.session_state.chart_suite_open = False
+        st.session_state.pop("chart_suite_backtest_state", None)
+        st.session_state.pop("chart_suite_origin_mode", None)
+    else:
+        chart_suite_state = st.session_state.get("chart_suite_backtest_state")
+        if chart_suite_state is None:
+            chart_suite_state = st.session_state.get("last_backtest_state")
+        render_backtest_chart_suite_workspace(chart_suite_state)
+        st.stop()
+
 with st.sidebar:
     if app_mode == "Education":
         st.markdown("## PocketQuant Course")
         st.text_input(
-            "Search indicators & features",
+            "Search indicators, features, research & portfolio state",
             key="education_reference_query",
-            placeholder="ATR, pivot, trendline, lookback…",
+            placeholder="ATR, exposure, position, order_group…",
         )
         education_completed = _education_completed_ids()
         education_total = len(EDUCATION_CHAPTERS)
@@ -4979,10 +5447,12 @@ with st.sidebar:
         with quick_nl:
             if st.button("AI · 1 min", key="education_quick_nl", use_container_width=True):
                 st.session_state.pending_education_chapter_id = "ai_one_minute"
+                st.session_state.education_scroll_to_top = True
                 st.rerun()
         with quick_dsl:
             if st.button("DSL · 20 min", key="education_quick_dsl", use_container_width=True):
                 st.session_state.pending_education_chapter_id = "dsl_twenty_minutes"
+                st.session_state.education_scroll_to_top = True
                 st.rerun()
 
         legend_columns = st.columns(3)
@@ -5042,6 +5512,7 @@ with st.sidebar:
                             use_container_width=True,
                         ):
                             st.session_state.pending_education_chapter_id = chapter_id
+                            st.session_state.education_scroll_to_top = True
                             st.rerun()
 
         st.divider()
@@ -5057,41 +5528,71 @@ with st.sidebar:
                 for education_chapter in EDUCATION_CHAPTERS:
                     st.session_state.pop(f"education_feedback_{education_chapter['id']}", None)
                 st.rerun()
+    elif app_mode == "DSL Coding":
+        st.markdown("## Code Projects")
+        if st.button("New Project", key="dsl_new_project", use_container_width=True):
+            create_dsl_project()
+            st.rerun()
+
+        for project in _dsl_projects():
+            project_id = str(project.get("id", ""))
+            project_title = str(project.get("title") or "Untitled strategy")
+            is_active = project_id == st.session_state.get("active_dsl_project_id")
+            if st.button(
+                project_title,
+                key=f"dsl_project_{project_id}",
+                type="primary" if is_active else "secondary",
+                use_container_width=True,
+            ):
+                select_dsl_project(project_id)
+                st.rerun()
+
+        active_project = _active_dsl_project()
+        if active_project is not None:
+            with st.expander("Project settings", expanded=False):
+                project_title_input = st.text_input(
+                    "Project name",
+                    value=str(active_project.get("title", "Untitled strategy")),
+                    key=f"dsl_project_name_{active_project['id']}",
+                )
+                if project_title_input.strip() and project_title_input.strip() != active_project.get("title"):
+                    active_project["title"] = project_title_input.strip()
+                if len(_dsl_projects()) > 1 and st.button(
+                    "Delete project",
+                    key=f"dsl_delete_project_{active_project['id']}",
+                    use_container_width=True,
+                ):
+                    deleted_id = active_project["id"]
+                    st.session_state.dsl_projects = [
+                        project for project in _dsl_projects() if project.get("id") != deleted_id
+                    ]
+                    select_dsl_project(st.session_state.dsl_projects[0]["id"])
+                    st.rerun()
+    elif app_mode == "Research":
+        st.markdown("## Research Questions")
+        if st.button("New Research", key="research_new_chat", use_container_width=True):
+            create_research_chat()
+            st.rerun()
+        for research_chat in _research_chats():
+            if not research_chat.get("messages"):
+                continue
+            research_chat_id = str(research_chat.get("id", ""))
+            is_active = research_chat_id == st.session_state.get("active_research_chat_id")
+            if st.button(
+                str(research_chat.get("title") or "Untitled research"),
+                key=f"select_research_chat_{research_chat_id}",
+                type="primary" if is_active else "secondary",
+                use_container_width=True,
+            ):
+                st.session_state.active_research_chat_id = research_chat_id
+                st.rerun()
+        st.caption(
+            "Each answer preserves its exact Research DSL, event sample, and collected outcomes."
+        )
     else:
         st.header("Configuration")
 
     if app_mode == "DSL Coding":
-        template_name = st.selectbox(
-            "Template",
-            options=list(STRATEGY_TEMPLATES.keys()),
-            key="selected_template",
-        )
-        st.caption(TEMPLATE_DESCRIPTIONS[template_name])
-        editor_theme = st.selectbox(
-            "Editor Theme",
-            options=list(EDITOR_THEMES.keys()),
-            key="selected_editor_theme",
-        )
-        st.caption(EDITOR_THEMES[editor_theme]["description"])
-        selected_model = st.selectbox(
-            "AI Model",
-            options=list(LLM_MODEL_OPTIONS.keys()),
-            key="selected_llm_model",
-        )
-        st.caption(LLM_MODEL_OPTIONS[selected_model])
-        selected_reasoning_effort = st.selectbox(
-            "Reasoning Effort",
-            options=list(REASONING_EFFORT_OPTIONS.keys()),
-            key="selected_reasoning_effort",
-        )
-        st.caption(REASONING_EFFORT_OPTIONS[selected_reasoning_effort])
-        st.toggle(
-            "Advanced price-action features",
-            key="advanced_features_enabled",
-            help="Enables the optional named feature-function DSL for the copilot.",
-        )
-        if st.button("Load Template", use_container_width=True):
-            load_template_into_state(template_name)
         user_prompt = DEFAULT_PROMPT
         strategy_json_text = st.session_state.strategy_json_text
     elif app_mode == "Natural Language":
@@ -5111,6 +5612,9 @@ with st.sidebar:
         if chat_history:
             st.caption("Select a chat to continue refining it.")
         user_prompt = st.session_state.user_prompt_text
+    elif app_mode == "Research":
+        user_prompt = ""
+        strategy_json_text = ""
     elif app_mode == "Live Terminal":
         user_prompt = st.session_state.user_prompt_text
         strategy_json_text = ""
@@ -5119,7 +5623,7 @@ with st.sidebar:
         user_prompt = st.session_state.user_prompt_text
         strategy_json_text = ""
 
-    if app_mode != "Education":
+    if app_mode == "Live Terminal":
         with st.expander("Live Deployment", expanded=False):
             st.text_input("Coinbase Product ID", key="live_product_id")
             st.selectbox("Live Interval", options=list(SUPPORTED_LIVE_INTERVALS), key="live_interval")
@@ -5132,23 +5636,36 @@ with st.sidebar:
                 "The live engine remaps the selected strategy to the target market."
             )
 
-    run_button = (
-        st.button("Run Backtest", type="primary", use_container_width=True)
-        if app_mode in {"DSL Coding", "Natural Language"}
-        else False
-    )
+    run_button = False
 
 
 retry_button = False
 if app_mode == "DSL Coding":
-    render_strategy_tutorial()
     editor_col, copilot_col = st.columns([1.75, 1.1], gap="large")
     with editor_col:
         strategy_json_text = render_strategy_editor()
+        _save_active_dsl_project()
+        test_window_start, test_window_end = tuple(st.session_state.test_window_percent)
+        split_label = (
+            f"Adaptive calibration · {int(st.session_state.calibration_percent)}% · "
+            f"Test {int(test_window_start)}%–{int(test_window_end)}%"
+            if st.session_state.calibration_enabled
+            else f"Calibration off · Test {int(test_window_start)}%–{int(test_window_end)}%"
+        )
+        with st.expander(split_label, expanded=False):
+            render_evaluation_controls("dsl")
+        run_button = st.button(
+            "Run Backtest",
+            type="primary",
+            use_container_width=True,
+            key="dsl_run_backtest",
+        )
     with copilot_col:
         render_dsl_copilot(st.session_state.strategy_json_text)
 elif app_mode == "Natural Language":
     render_natural_language_chat_workspace()
+elif app_mode == "Research":
+    render_research_workspace()
 elif app_mode == "Education":
     render_education_workspace()
 
@@ -5165,13 +5682,12 @@ elif retry_button:
 
 
 if action is not None:
-    status = st.status("Generating backtest...", expanded=False)
-    generated_variants: list[dict] = []
-    variant_results: list[dict] = []
+    status = st.status("Running backtest...", expanded=False)
+    generated_strategy: dict | None = None
+    backtest_result: dict | None = None
     effective_input_mode = input_mode if action == "run" else "Natural Language"
 
     try:
-        pending_chat_message = str(st.session_state.get("pending_nl_chat_message", "")).strip()
         was_result_review_retry = bool(st.session_state.get("pending_result_review_retry"))
         st.session_state.pending_result_review_retry = False
         st.session_state.pending_nl_chat_message = ""
@@ -5181,24 +5697,20 @@ if action is not None:
         if effective_input_mode == "Strategy JSON":
             status.write("Parsing strategy JSON.")
             strategy_payload = json.loads(strategy_json_text)
-            generated_variants = [
-                {
-                    "variant_index": 1,
-                    "label": "Strategy 1",
-                    "strategy_payload": strategy_payload,
-                    "generated_strategy_json": strategy_payload,
-                    "raw_response_text": serialize_payload_for_display(strategy_payload),
-                    "error": None,
-                }
-            ]
+            generated_strategy = {
+                "strategy_payload": strategy_payload,
+                "generated_strategy_json": strategy_payload,
+                "raw_response_text": serialize_payload_for_display(strategy_payload),
+            }
         else:
             selected_model = st.session_state.selected_llm_model
             selected_reasoning_effort = st.session_state.selected_reasoning_effort
-            selected_variant_count = int(st.session_state.selected_strategy_variant_count)
-            advanced_features_enabled = bool(st.session_state.get("advanced_features_enabled", False))
+            capability_mode = str(
+                st.session_state.get("strategy_capability_mode", CAPABILITY_NORMAL)
+            )
             if action == "retry":
                 status.write(
-                    "Regenerating strategy variants from feedback with OpenAI "
+                    "Regenerating the strategy from feedback with OpenAI "
                     f"using {selected_model} ({selected_reasoning_effort})."
                 )
                 if was_result_review_retry:
@@ -5216,114 +5728,75 @@ if action is not None:
                     )
             else:
                 status.write(
-                    "Generating strategy variants from natural language with OpenAI "
+                    "Generating one strategy from natural language with OpenAI "
                     f"using {selected_model} ({selected_reasoning_effort})."
                 )
                 prompt_to_send = user_prompt
-            status.write(
-                f"Requesting {selected_variant_count} strategy variant(s) from the model."
-            )
-            generated_variants = request_strategy_variants(
+            generated_strategy = request_strategy(
                 backtester,
                 prompt_to_send,
-                selected_variant_count,
                 selected_model,
                 selected_reasoning_effort,
-                advanced_features_enabled,
+                capability_mode=capability_mode,
             )
-            generated_count = sum(1 for variant in generated_variants if not variant.get("error"))
-            if action == "retry":
-                status.write(
-                    f"Strategy regeneration completed for {generated_count} "
-                    f"of {selected_variant_count} variant(s)."
-                )
-            else:
-                status.write(
-                    f"Strategy generation completed for {generated_count} "
-                    f"of {selected_variant_count} variant(s)."
-                )
 
-        variant_results = [variant.copy() for variant in generated_variants if variant.get("error")]
-        generated_successes = [variant for variant in generated_variants if not variant.get("error")]
-        if not generated_successes:
-            raise RuntimeError("All strategy generations failed.")
+        if generated_strategy is None:
+            raise RuntimeError("Strategy generation did not return a result.")
 
-        total_generated_successes = len(generated_successes)
-        for offset, variant in enumerate(generated_successes, start=1):
-            status.write(
-                f"Backtesting {variant['label']} "
-                f"({offset}/{total_generated_successes})."
-            )
-            try:
-                variant_results.append(
-                    {
-                        **variant,
-                        **run_strategy_variant_backtest(backtester, variant["strategy_payload"]),
-                    }
-                )
-            except Exception as exc:
-                variant_results.append(
-                    {
-                        **variant,
-                        "error": str(exc),
-                        "strategy": None,
-                        "results_df": None,
-                        "all_data_df": None,
-                        "trades_df": None,
-                        "curve_df": None,
-                        "metrics": None,
-                        "logs_text": "",
-                    }
-                )
-
-        successful_variants = [
-            variant
-            for variant in variant_results
-            if not variant.get("error") and variant.get("metrics") is not None
-        ]
-        if not successful_variants:
-            raise RuntimeError("All tested strategies failed during backtest.")
+        strategy_payload = generated_strategy["generated_strategy_json"]
+        evaluation_config = current_evaluation_config()
+        calibration_text = (
+            f"first {evaluation_config['calibration_percent']}% calibration"
+            if evaluation_config["calibration_enabled"]
+            else "calibration disabled"
+        )
+        status.write(
+            "Fetching and compiling full history, then simulating the selected "
+            f"{evaluation_config['test_start_percent']}%–"
+            f"{evaluation_config['test_end_percent']}% window ({calibration_text})."
+        )
+        backtest_result = run_strategy_backtest(
+            backtester,
+            strategy_payload,
+            evaluation_config=evaluation_config,
+        )
 
         status.update(label="Backtest completed.", state="complete")
 
-        ranked_variants = rank_strategy_variants(successful_variants)
-        best_variant = ranked_variants[0]
-        prompt_robustness = compute_prompt_robustness_score(
-            variant_results,
-            best_variant["variant_index"],
-        )
         remember_strategy_iteration(
             action=action,
             base_prompt=st.session_state.user_prompt_text if effective_input_mode == "Natural Language" else "Strategy JSON",
             improvement_request=st.session_state.retry_feedback_text if action == "retry" else "",
-            strategy_payload=best_variant["strategy"],
-            metrics=best_variant["metrics"],
+            strategy_payload=backtest_result["strategy"],
+            metrics=backtest_result["metrics"],
         )
         persist_backtest_state(
             run_id=int(time.time() * 1000),
             input_mode=effective_input_mode,
-            best_variant_index=best_variant["variant_index"],
-            prompt_robustness=prompt_robustness,
-            strategy=best_variant["strategy"],
-            results_df=best_variant["results_df"],
-            all_data_df=best_variant["all_data_df"],
-            trades_df=best_variant["trades_df"],
-            curve_df=best_variant["curve_df"],
-            metrics=best_variant["metrics"],
-            variant_results=variant_results,
+            **backtest_result,
         )
         if effective_input_mode == "Natural Language":
-            best_metrics = best_variant["metrics"]
+            result_metrics = backtest_result["metrics"]
+            evaluation = backtest_result["evaluation"]
+            calibration_summary = (
+                f"first {int(evaluation['calibration_percent'])}% used for adaptive calibration; "
+                if evaluation.get("calibration_enabled")
+                else "adaptive calibration disabled; "
+            )
             assistant_text = (
-                f"Backtest complete. Return {float(best_metrics['total_return_pct']):.2f}%, "
-                f"drawdown {float(best_metrics['max_drawdown_pct']):.2f}%, "
-                f"trades {int(best_metrics['total_trades'])}."
+                f"Backtest complete for the selected "
+                f"{int(evaluation['test_start_percent'])}%–"
+                f"{int(evaluation['test_end_percent'])}% data window "
+                f"({calibration_summary}return "
+                f"{float(result_metrics['total_return_pct']):.2f}%, drawdown "
+                f"{float(result_metrics['max_drawdown_pct']):.2f}%, trades "
+                f"{int(result_metrics['total_trades'])})."
             )
             backtest_state_copy = copy.deepcopy(st.session_state.last_backtest_state)
             append_nl_chat_message(
                 "assistant",
                 assistant_text,
-                strategy_payload=best_variant["strategy"],
+                strategy_payload=backtest_result["strategy"],
                 backtest_state=backtest_state_copy,
             )
             _active_nl_chat()["last_backtest_state"] = backtest_state_copy
@@ -5354,29 +5827,13 @@ if action is not None:
         st.error(failure_message)
     except Exception as exc:
         status.update(label="Backtest failed.", state="error")
-        failure_errors = [
-            variant.get("error")
-            for variant in variant_results
-            if variant.get("error")
-        ]
-        if not failure_errors:
-            failure_errors = [
-                variant.get("error")
-                for variant in generated_variants
-                if variant.get("error")
-            ]
-        if not failure_errors:
-            failure_errors = [str(exc)]
-        failure_message = build_strategy_failure_message(failure_errors)
+        failure_message = build_strategy_failure_message([str(exc)])
 
         if effective_input_mode == "Natural Language":
-            invalid_strategy = next(
-                (
-                    variant.get("generated_strategy_json")
-                    for variant in generated_variants
-                    if isinstance(variant.get("generated_strategy_json"), dict)
-                ),
-                None,
+            invalid_strategy = (
+                generated_strategy.get("generated_strategy_json")
+                if isinstance(generated_strategy, dict)
+                else None
             )
             append_nl_chat_message(
                 "assistant",
@@ -5386,17 +5843,13 @@ if action is not None:
             st.rerun()
 
         st.error(failure_message)
-        if generated_variants:
-            with st.expander("Generated Strategy Variants", expanded=True):
-                for variant in sorted(generated_variants, key=lambda item: int(item["variant_index"])):
-                    with st.expander(variant["label"], expanded=bool(variant.get("error"))):
-                        if variant.get("error"):
-                            st.error(variant["error"])
-                        variant_strategy = variant.get("generated_strategy_json")
-                        if variant_strategy is not None:
-                            st.json(variant_strategy)
-                        elif variant.get("raw_response_text"):
-                            st.code(variant["raw_response_text"], language="json")
+        if generated_strategy:
+            with st.expander("Generated Strategy", expanded=True):
+                generated_payload = generated_strategy.get("generated_strategy_json")
+                if generated_payload is not None:
+                    st.json(generated_payload)
+                elif generated_strategy.get("raw_response_text"):
+                    st.code(generated_strategy["raw_response_text"], language="json")
 
 if st.session_state.get("last_backtest_state") is not None:
     sync_strategy_library_from_backtest_state(st.session_state.last_backtest_state)

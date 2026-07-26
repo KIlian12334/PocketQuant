@@ -1,0 +1,71 @@
+import unittest
+from pathlib import Path
+
+from streamlit.testing.v1 import AppTest
+
+
+class FrontendEvaluationUiTests(unittest.TestCase):
+    def test_dsl_and_natural_language_share_calibration_and_test_window(self):
+        app = AppTest.from_file("frontend.py", default_timeout=30).run()
+        self.assertFalse(app.exception)
+
+        dsl_calibration_toggle = next(
+            toggle
+            for toggle in app.toggle
+            if toggle.label == "Use adaptive calibration period"
+        )
+        dsl_calibration = next(
+            slider for slider in app.slider if slider.label == "Calibration history"
+        )
+        dsl_window = next(
+            slider for slider in app.slider if slider.label == "Walk-forward test window"
+        )
+        self.assertTrue(dsl_calibration_toggle.value)
+        self.assertEqual(dsl_calibration.value, 30)
+        self.assertEqual(dsl_window.value, (31, 100))
+
+        dsl_calibration.set_value(40).run()
+        dsl_window = next(
+            slider for slider in app.slider if slider.label == "Walk-forward test window"
+        )
+        dsl_window.set_value((41, 80)).run()
+        app.session_state["workspace_mode"] = "Natural Language"
+        app.run()
+        self.assertFalse(app.exception)
+
+        nl_calibration = next(
+            slider for slider in app.slider if slider.label == "Calibration history"
+        )
+        nl_window = next(
+            slider for slider in app.slider if slider.label == "Walk-forward test window"
+        )
+        self.assertEqual(nl_calibration.value, 40)
+        self.assertEqual(nl_window.value, (41, 80))
+
+    def test_prompt_variants_and_confidence_ui_are_removed(self):
+        source = Path("frontend.py").read_text(encoding="utf-8")
+        for removed_text in (
+            "selected_strategy_variant_count",
+            "Prompt Robustness",
+            "Variants tested",
+            "Highest simulated return",
+            "request_strategy_variants",
+            "train_test_enabled",
+            "train_percent",
+        ):
+            self.assertNotIn(removed_text, source)
+
+    def test_model_settings_offer_three_isolated_capability_levels(self):
+        source = Path("frontend.py").read_text(encoding="utf-8")
+        self.assertIn('"Normal"', source)
+        self.assertIn('"Advanced functions"', source)
+        self.assertIn(
+            '"Advanced functions + portfolios and complex multi-asset strategies"',
+            source,
+        )
+        self.assertIn('key="strategy_capability_mode"', source)
+        self.assertNotIn('key="advanced_features_enabled"', source)
+
+
+if __name__ == "__main__":
+    unittest.main()

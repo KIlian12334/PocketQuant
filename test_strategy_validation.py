@@ -63,6 +63,32 @@ class StrategyContractValidationTests(unittest.TestCase):
 
         self.assertEqual(bt.validate_strategy_contract(strategy), strategy)
 
+    def test_validates_optional_per_setup_trade_cap(self):
+        strategy = {
+            "strategy_id": "adaptive_entry_quota",
+            "direction": "long",
+            "max_trades_per_setup": 5,
+            "comparisons": [
+                {
+                    "id": 1,
+                    "class": "1",
+                    "field_a": "(1h_BTC-USD_close)",
+                    "operator": ">",
+                    "field_b": 0,
+                    "cross": False,
+                }
+            ],
+            "entry_if": ["(1)_true"],
+            "pause_if": [],
+            "exit_if": [],
+        }
+        self.assertEqual(
+            bt.validate_strategy_contract(strategy)["max_trades_per_setup"], 5
+        )
+        strategy["max_trades_per_setup"] = 0
+        with self.assertRaisesRegex(ValueError, "positive integer"):
+            bt.validate_strategy_contract(strategy)
+
     def test_normalizes_gold_and_crypto_asset_aliases(self):
         strategy = {
             "strategy_id": "asset_aliases",
@@ -104,6 +130,50 @@ class StrategyContractValidationTests(unittest.TestCase):
             normalized["active_conditions"]["buy_if_all"][0],
             "(1h_GC=F_close) <= rt_avg_entry_price - 5",
         )
+
+    def test_normalizes_short_direction(self):
+        strategy = {
+            "strategy_id": "short_direction",
+            "direction": " SHORT ",
+            "comparisons": [
+                {
+                    "id": 1,
+                    "class": "1",
+                    "field_a": "(1h_BTC-USD_close)",
+                    "operator": "<",
+                    "field_b": "(1h_BTC-USD_ema-20)",
+                    "cross": True,
+                },
+            ],
+            "entry_if": ["(1)_true_cross"],
+            "pause_if": [],
+            "exit_if": [],
+        }
+
+        normalized = bt.validate_strategy_contract(strategy)
+        self.assertEqual(normalized["direction"], "short")
+
+    def test_rejects_unknown_direction(self):
+        strategy = {
+            "strategy_id": "invalid_direction",
+            "direction": "both",
+            "comparisons": [
+                {
+                    "id": 1,
+                    "class": "1",
+                    "field_a": "(1h_BTC-USD_close)",
+                    "operator": ">",
+                    "field_b": 0,
+                    "cross": False,
+                },
+            ],
+            "entry_if": ["(1)_true"],
+            "pause_if": [],
+            "exit_if": [],
+        }
+
+        with self.assertRaisesRegex(ValueError, "direction.*long.*short"):
+            bt.validate_strategy_contract(strategy)
 
 
 if __name__ == "__main__":

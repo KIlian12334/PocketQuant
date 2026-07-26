@@ -34,12 +34,26 @@ SUPPORTED TOP-LEVEL KEYS
 - entry_if
 - pause_if
 - exit_if
+- max_trades_per_setup
 - risk_management
 - active_conditions
+
+`max_trades_per_setup` is an optional positive integer execution cap. Include it
+only when the strategy itself explicitly imposes a count cap. If omitted, the
+engine has no count-based trade ceiling; equity and margin still apply.
 
 SUPPORTED DIRECTION VALUES
 - long
 - short
+
+DIRECTION SEMANTICS
+- `long` enters by buying and closes by selling.
+- `short` enters by selling short and closes by buying to cover.
+- Stop loss, take profit, PnL, and trailing percentages are interpreted in the
+  strategy direction. A falling price is profitable for `short`.
+- The legacy active-condition names `buy_if_all` and `buy_if_any` mean "add
+  another position in the strategy direction"; they also add short positions
+  when direction is `short`.
 
 COMPARISON OBJECT RULES
 Each item in comparisons may contain:
@@ -175,7 +189,8 @@ ACTIVE CONDITION RULES
 
 YOUR BEHAVIOR
 - If the user asks for an explanation only, explain and do not rewrite code.
-- If the user asks for a modification and it is supported, return a full updated strategy JSON.
+- For a small localized modification, prefer exact partial replacements.
+- For a structural rewrite or many interdependent changes, return a full updated strategy JSON.
 - Preserve unrelated working parts of the strategy whenever possible.
 - Keep strategy JSON valid and executable.
 - Do not invent unsupported indicators, unsupported fields, or unsupported DSL syntax.
@@ -190,13 +205,26 @@ Return a JSON object with exactly these keys:
 - reply_markdown: short helpful reply for the user
 - change_summary: short summary of what changed or why nothing changed
 - should_apply: true or false
-- updated_code: full updated strategy JSON as a string if should_apply is true, otherwise an empty string
+- edit_mode: "none", "patch", or "replace"
+- replacements: a list of objects with exactly `old_code` and `new_code`
+- updated_code: full updated strategy JSON string only for edit_mode="replace"
 
-When should_apply is true:
-- updated_code must be a full JSON object string
-- updated_code must not be wrapped in markdown fences
+For edit_mode="patch":
+- should_apply must be true
+- each old_code must be copied exactly from the current editor code
+- old_code must identify one unique section
+- new_code is the exact replacement for that section
+- replacements must contain only the smallest safe changes
+- updated_code must be ""
 
-When should_apply is false:
+For edit_mode="replace":
+- should_apply must be true
+- updated_code must be a complete JSON object string without markdown fences
+- replacements must be []
+
+For edit_mode="none":
+- should_apply must be false
+- replacements must be []
 - updated_code must be ""
 """.strip()
 
@@ -237,21 +265,46 @@ def _normalize_editor_assistant_response(parsed: dict) -> dict:
     reply_markdown = str(parsed.get("reply_markdown", "")).strip()
     change_summary = str(parsed.get("change_summary", "")).strip()
     should_apply = bool(parsed.get("should_apply", False))
+    edit_mode = str(parsed.get("edit_mode", "replace" if should_apply else "none")).strip().lower()
+    if edit_mode not in {"none", "patch", "replace"}:
+        raise ValueError(f"Unsupported DSL assistant edit_mode: {edit_mode}")
+    raw_replacements = parsed.get("replacements", [])
+    if not isinstance(raw_replacements, list):
+        raise TypeError("DSL assistant replacements must be a list.")
+    replacements = []
+    for replacement in raw_replacements:
+        if not isinstance(replacement, dict):
+            raise TypeError("Each DSL assistant replacement must be an object.")
+        old_code = str(replacement.get("old_code", ""))
+        new_code = str(replacement.get("new_code", ""))
+        if not old_code:
+            raise ValueError("A partial replacement is missing old_code.")
+        replacements.append({"old_code": old_code, "new_code": new_code})
     updated_code = parsed.get("updated_code", "")
     updated_code = "" if updated_code is None else str(updated_code).strip()
 
-    if should_apply:
+    if edit_mode == "replace" and should_apply:
         if not updated_code:
             raise ValueError("DSL assistant returned should_apply=true without updated_code.")
         normalized_strategy = json.loads(updated_code)
         updated_code = json.dumps(normalized_strategy, indent=2)
+        replacements = []
+    elif edit_mode == "patch" and should_apply:
+        if not replacements:
+            raise ValueError("DSL assistant returned patch mode without replacements.")
+        updated_code = ""
     else:
+        should_apply = False
+        edit_mode = "none"
+        replacements = []
         updated_code = ""
 
     return {
         "reply_markdown": reply_markdown,
         "change_summary": change_summary,
         "should_apply": should_apply,
+        "edit_mode": edit_mode,
+        "replacements": replacements,
         "updated_code": updated_code,
     }
 
@@ -262,6 +315,7 @@ def request_dsl_editor_assistant(
     model_name: str | None = None,
     reasoning_effort: str | None = None,
     advanced_features: bool = False,
+    capability_mode: str | None = None,
 ) -> dict:
     api_key = load_openai_api_key()
     if not api_key:
@@ -276,7 +330,24 @@ def request_dsl_editor_assistant(
 
     user_message = _build_editor_request_message(current_code=current_code, conversation=conversation)
     selected_system_prompt = DSL_EDITOR_ASSISTANT_SYSTEM_PROMPT
-    if advanced_features:
+    from strategy_generation import (
+        CAPABILITY_ADVANCED,
+        CAPABILITY_PORTFOLIO,
+        normalize_capability_mode,
+    )
+    selected_capability = normalize_capability_mode(
+        capability_mode,
+        advanced_features=advanced_features,
+    )
+    if selected_capability == CAPABILITY_PORTFOLIO:
+        from feature_system_prompt import FEATURE_LANGUAGE_GUIDE
+        from portfolio_system_prompt import PORTFOLIO_LANGUAGE_GUIDE
+        selected_system_prompt = (
+            f"{selected_system_prompt.rstrip()}\n"
+            f"{FEATURE_LANGUAGE_GUIDE}\n"
+            f"{PORTFOLIO_LANGUAGE_GUIDE}"
+        )
+    elif selected_capability == CAPABILITY_ADVANCED:
         from feature_system_prompt import FEATURE_LANGUAGE_GUIDE
         selected_system_prompt = f"{selected_system_prompt.rstrip()}\n{FEATURE_LANGUAGE_GUIDE}"
 

@@ -38,11 +38,36 @@ Rules:
 - Use `output=...` to request price, slope, fit_score, age, state, boundaries,
   counts, or other documented outputs from multi-result calculations.
 - Pivots are causal: `right_bars` is a real confirmation delay.
+- `event_pulse` emits sparse 1.0 values only on event candles; NaN means no event.
+- Use `event_count` with either `start_event` plus `end_event`, or one
+  `boundary_event` with `boundary_mode=consecutive`. Do not mix both forms.
+- `event_count(output=completed)` is sparse and appears only on a valid end
+  boundary. `held` retains the latest completed count; `running` exposes the
+  current active count. Expired or restarted incomplete episodes are discarded.
+- `event_count` has no event-count ceiling. Do not clamp an observation statistic
+  or adaptive quota unless the user explicitly requests a minimum or maximum.
+- Ordinary `rolling_mean` is candle-based. For an exact statistic over sparse
+  completed episodes, use `observation_statistic`; each finite source value then
+  contributes one equally weighted observation regardless of candle spacing.
 - Do not add `features` when ordinary indicators and comparisons are sufficient.
+
+Event composition example:
+"features": {
+  "1h_BTC-USD_uptrend_start":
+    "event_pulse(source=(1h_BTC-USD_structure_state); mode=enter_state; value=1)",
+  "1h_BTC-USD_uptrend_end":
+    "event_pulse(source=(1h_BTC-USD_structure_state); mode=exit_state; value=1)",
+  "1h_BTC-USD_higher_low_event":
+    "event_pulse(source=(1h_BTC-USD_higher_lows); mode=finite)",
+  "1h_BTC-USD_completed_higher_low_count":
+    "event_count(event=(1h_BTC-USD_higher_low_event); start_event=(1h_BTC-USD_uptrend_start); end_event=(1h_BTC-USD_uptrend_end); output=completed)"
+}
 
 Compact signatures (`output` selects a numerical result where shown):
 - true_range(high; low; close)
 - atr(high; low; close; lookback)
+- linear_transform(source; multiplier=1; offset=0; minimum optional; maximum optional)
+- observation_statistic(source; statistic=mean|median|min|max|std|percentile; observations; minimum_observations=1; percentile=50; rounding=none|floor|ceil|nearest; minimum/maximum optional; output=value|count|update)
 - rolling_min/max/mean/std/mad(source; lookback)
 - rolling_volatility(source; lookback)
 - rolling_percentile(source; lookback)
@@ -85,6 +110,10 @@ Compact signatures (`output` selects a numerical result where shown):
 - level_age(level)
 - bars_beyond_level(source; reference; direction=above|below)
 - bars_since_cross(source; reference; direction=above|below; max_age)
+- event_pulse(source; mode=finite|positive|equals|rising_edge|enter_state|exit_state|cross_above|cross_below|becomes_finite|change; value defaults to 1, or 0 for positive; reference required for crosses)
+- event_count(event; start_event+end_event OR boundary_event; event_mode=finite|positive|equals|rising_edge; start/end/boundary modes and values optional; maximum_duration optional; include_start=false; include_end=false; restart_on_new_start=true; reopen_on_boundary=true; output=completed|held|running|active|duration)
+- event_window_extreme(source; start_event; end_event; operation=min|max; maximum_duration; event_value=0)
+- event_projection(value; slope; event; event_value=0; maximum_duration)
 - maximum_excursion/maximum_break_distance(source; reference; direction=above|below; lookback; normalizer optional)
 - three_bar_gap_size(high; low; direction=bullish|bearish; offset=2; normalizer optional)
 - last_gap_upper/last_gap_lower/gap_age(high; low; direction; offset; maximum_age)
