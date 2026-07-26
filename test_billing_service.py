@@ -123,6 +123,41 @@ def test_existing_problem_subscription_cannot_create_a_duplicate(monkeypatch):
         raise AssertionError("A second Checkout Session must not be created.")
 
 
+def test_managed_payments_omits_unsupported_custom_text(monkeypatch):
+    configure_billing(monkeypatch)
+    monkeypatch.setenv("STRIPE_MANAGED_PAYMENTS_ENABLED", "true")
+    monkeypatch.setattr(billing_service, "_stripe_module", lambda: FakeStripe)
+    FakeStripe.CheckoutSession.created.clear()
+
+    billing_service.create_checkout_session(
+        "firebase-uid-123",
+        "trader@example.com",
+        {},
+    )
+
+    parameters = FakeStripe.CheckoutSession.created[-1]
+    assert parameters["managed_payments"] == {"enabled": True}
+    assert "custom_text" not in parameters
+
+
+def test_managed_payments_rejects_automatic_tax(monkeypatch):
+    configure_billing(monkeypatch)
+    monkeypatch.setenv("STRIPE_MANAGED_PAYMENTS_ENABLED", "true")
+    monkeypatch.setenv("STRIPE_AUTOMATIC_TAX_ENABLED", "true")
+    monkeypatch.setattr(billing_service, "_stripe_module", lambda: FakeStripe)
+
+    try:
+        billing_service.create_checkout_session(
+            "firebase-uid-123",
+            "trader@example.com",
+            {},
+        )
+    except billing_service.BillingConfigurationError as exc:
+        assert "handles indirect tax" in str(exc)
+    else:
+        raise AssertionError("Managed Payments and automatic tax must not be mixed.")
+
+
 def test_subscription_event_extracts_price_status_and_uid():
     subscription = {
         "id": "sub_123",

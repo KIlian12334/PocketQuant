@@ -187,6 +187,7 @@ def create_checkout_session(
         "firebase_uid": normalized_uid,
         "pocketquant_access_tier": ACCESS_SUBSCRIBER,
     }
+    managed_payments_enabled = _env_bool("STRIPE_MANAGED_PAYMENTS_ENABLED")
     parameters: dict[str, Any] = {
         "mode": "subscription",
         "integration_identifier": (
@@ -201,7 +202,11 @@ def create_checkout_session(
         "cancel_url": f"{public_app_url()}/?{cancel_query}",
         "billing_address_collection": "required",
         "allow_promotion_codes": False,
-        "custom_text": {
+    }
+    if managed_payments_enabled:
+        parameters["managed_payments"] = {"enabled": True}
+    else:
+        parameters["custom_text"] = {
             "submit": {
                 "message": (
                     "PocketQuant provides historical simulations and research "
@@ -209,8 +214,7 @@ def create_checkout_session(
                     "included in this subscription."
                 )
             }
-        },
-    }
+        }
     if _env_bool("STRIPE_REQUIRE_TERMS_ACCEPTANCE", default=True):
         parameters["consent_collection"] = {"terms_of_service": "required"}
     customer_id = str(state.get("stripe_customer_id", "")).strip()
@@ -218,7 +222,13 @@ def create_checkout_session(
         parameters["customer"] = customer_id
     elif str(email or "").strip():
         parameters["customer_email"] = str(email).strip()
-    if _env_bool("STRIPE_AUTOMATIC_TAX_ENABLED"):
+    automatic_tax_enabled = _env_bool("STRIPE_AUTOMATIC_TAX_ENABLED")
+    if managed_payments_enabled and automatic_tax_enabled:
+        raise BillingConfigurationError(
+            "Managed Payments handles indirect tax; STRIPE_AUTOMATIC_TAX_ENABLED "
+            "must be false."
+        )
+    if automatic_tax_enabled:
         parameters["automatic_tax"] = {"enabled": True}
         parameters["tax_id_collection"] = {"enabled": True}
 
