@@ -62,12 +62,24 @@ def public_app_url() -> str:
     ).strip().rstrip("/")
 
 
+def stripe_key_is_live() -> bool:
+    return stripe_secret_key().startswith(("sk_live_", "rk_live_"))
+
+
 def checkout_available() -> bool:
-    return bool(stripe_secret_key() and stripe_price_id() and public_app_url())
+    configured = bool(stripe_secret_key() and stripe_price_id() and public_app_url())
+    if configured and _env_bool("STRIPE_REQUIRE_LIVE_MODE"):
+        return stripe_key_is_live()
+    return configured
 
 
 def webhook_available() -> bool:
-    return bool(stripe_secret_key() and stripe_price_id() and stripe_webhook_secret())
+    configured = bool(
+        stripe_secret_key() and stripe_price_id() and stripe_webhook_secret()
+    )
+    if configured and _env_bool("STRIPE_REQUIRE_LIVE_MODE"):
+        return stripe_key_is_live()
+    return configured
 
 
 def _billing_reference(uid: str, client=None):
@@ -160,6 +172,12 @@ def validate_configured_price(stripe_module=None) -> Any:
         raise BillingConfigurationError("The Stripe Price must recur monthly.")
     if not bool(_object_value(price, "active", False)):
         raise BillingConfigurationError("The configured Stripe Price is inactive.")
+    if _env_bool("STRIPE_REQUIRE_LIVE_MODE") and not bool(
+        _object_value(price, "livemode", False)
+    ):
+        raise BillingConfigurationError(
+            "The configured Stripe Price is not a live-mode Price."
+        )
     return price
 
 

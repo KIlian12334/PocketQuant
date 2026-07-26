@@ -80,6 +80,16 @@ def test_unpaid_wrong_price_and_cancelled_subscriptions_are_denied(monkeypatch):
         assert billing_service.paid_subscription_is_active(state) is False
 
 
+def test_live_mode_requirement_hides_sandbox_checkout(monkeypatch):
+    configure_billing(monkeypatch)
+    monkeypatch.setenv("STRIPE_REQUIRE_LIVE_MODE", "true")
+
+    assert billing_service.checkout_available() is False
+
+    monkeypatch.setenv("STRIPE_SECRET_KEY", "rk_live_example")
+    assert billing_service.checkout_available() is True
+
+
 def test_checkout_is_exact_subscription_and_carries_firebase_identity(monkeypatch):
     configure_billing(monkeypatch)
     monkeypatch.setattr(billing_service, "_stripe_module", lambda: FakeStripe)
