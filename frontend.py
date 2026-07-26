@@ -20,6 +20,7 @@ from streamlit_sortables import sort_items
 import coinbase_live
 import coinbase_ws_engine
 import auth_service
+import billing_service
 import cloud_persistence
 import dsl_editor_assistant
 from backtest_evaluation import (
@@ -276,16 +277,87 @@ DEFAULT_PORTFOLIO_NAMES = ("Core", "Momentum", "Mean Reversion")
 st.set_page_config(page_title="PocketQuant Backtester", layout="wide")
 
 
+def _current_billing_state(*, force: bool = False) -> dict:
+    uid = str(st.session_state.get("auth_uid", "")).strip()
+    if not uid:
+        return {}
+    loaded_at = float(st.session_state.get("_billing_state_loaded_at", 0) or 0)
+    cached = st.session_state.get("_billing_state")
+    if (
+        not force
+        and isinstance(cached, dict)
+        and time.time() - loaded_at < 30
+    ):
+        return cached
+    try:
+        state = billing_service.load_billing_state(uid)
+    except Exception as exc:
+        st.session_state._billing_error = str(exc)
+        return cached if isinstance(cached, dict) else {}
+    st.session_state._billing_state = state
+    st.session_state._billing_state_loaded_at = time.time()
+    st.session_state.pop("_billing_error", None)
+    return state
+
+
+def _current_access_tier(*, force_billing_refresh: bool = False) -> str:
+    if not ACCESS_GATE_ENABLED:
+        return billing_service.ACCESS_BETA
+    tier = billing_service.resolve_access_tier(
+        beta_access_granted=bool(st.session_state.get("beta_access_granted")),
+        billing_state=_current_billing_state(force=force_billing_refresh),
+    )
+    st.session_state._access_tier = tier
+    return tier
+
+
+def _can_access_live_terminal() -> bool:
+    return billing_service.can_access_live_terminal(_current_access_tier())
+
+
+def _render_billing_portal_button(
+    billing_state: dict,
+    *,
+    key_prefix: str,
+) -> None:
+    customer_id = str(billing_state.get("stripe_customer_id", "")).strip()
+    if not customer_id or not billing_service.checkout_available():
+        return
+    if st.button(
+        "Manage billing",
+        key=f"{key_prefix}_create_portal",
+        use_container_width=True,
+    ):
+        try:
+            st.session_state._billing_portal_url = (
+                billing_service.create_customer_portal_session(customer_id)
+            )
+        except Exception:
+            st.error("The Stripe billing portal is temporarily unavailable.")
+    portal_url = str(st.session_state.get("_billing_portal_url", "")).strip()
+    if portal_url:
+        st.link_button(
+            "Open Stripe billing portal",
+            portal_url,
+            use_container_width=True,
+        )
+
+
 def render_access_gate():
     if not ACCESS_GATE_ENABLED:
         return
 
     expected_code = os.getenv("POCKETQUANT_ACCESS_CODE", DEFAULT_BETA_ACCESS_CODE)
     authenticated = bool(st.session_state.get("auth_uid"))
-    access_granted = not expected_code or bool(
-        st.session_state.get("beta_access_granted")
+    billing_return = str(st.query_params.get("billing", "")).strip().lower()
+    access_tier = (
+        _current_access_tier(force_billing_refresh=billing_return == "success")
+        if authenticated
+        else billing_service.ACCESS_NONE
     )
-    if authenticated and access_granted:
+    if authenticated and access_tier != billing_service.ACCESS_NONE:
+        if billing_return:
+            st.query_params.clear()
         return
 
     st.title("PocketQuant Beta")
@@ -319,36 +391,99 @@ def render_access_gate():
         or "your account"
     )
     st.success(f"Signed in as {identity_label}.")
+    billing_state = _current_billing_state(force=billing_return == "success")
+    if billing_return == "success":
+        st.info(
+            "Stripe is confirming the subscription. Access opens only after the "
+            "signed payment webhook reaches PocketQuant."
+        )
+    elif billing_return == "cancelled":
+        st.info("Checkout was cancelled. No payment was recorded.")
+
+    st.markdown("### Have a beta access code?")
     if expected_code:
         submitted_code = st.text_input(
             "Beta access code",
             type="password",
             key="beta_access_code_input",
         )
-        enter_col, account_col = st.columns(2)
-        with enter_col:
-            if st.button(
-                "Open PocketQuant",
-                type="primary",
-                key="beta_access_code_submit",
-                use_container_width=True,
-            ):
-                if submitted_code.strip() != expected_code:
-                    st.error("Invalid access code.")
-                else:
-                    st.session_state.beta_access_granted = True
-                    st.rerun()
-        with account_col:
-            if st.button(
-                "Use another account",
-                key="beta_change_account",
-                use_container_width=True,
-            ):
-                _sign_out_current_user()
+        if st.button(
+            "Open with access code",
+            key="beta_access_code_submit",
+            use_container_width=True,
+        ):
+            if submitted_code.strip() != expected_code:
+                st.error("Invalid access code.")
+            else:
+                st.session_state.beta_access_granted = True
+                st.session_state._access_tier = billing_service.ACCESS_BETA
                 st.rerun()
     else:
-        st.session_state.beta_access_granted = True
-        st.rerun()
+        st.caption("No access-code entry is configured.")
+
+    st.divider()
+    st.markdown("### PocketQuant · €6.99/month")
+    st.caption(
+        "Includes Natural Language, DSL Coding, Research, Education, cloud-saved "
+        "projects and backtesting. The Live Terminal and live deployment are not "
+        "included and remain technically blocked for subscription accounts."
+    )
+    subscription_status = str(billing_state.get("status", "")).strip().lower()
+    if subscription_status:
+        st.caption(f"Stripe subscription status: `{subscription_status}`")
+
+    checkout_url = str(st.session_state.get("_billing_checkout_url", "")).strip()
+    if billing_service.checkout_available():
+        if subscription_status in {"past_due", "unpaid", "paused", "trialing"}:
+            st.warning(
+                "This subscription needs attention. Use the Stripe billing portal; "
+                "a second subscription will not be created."
+            )
+            _render_billing_portal_button(billing_state, key_prefix="gate")
+        elif st.button(
+            "Subscribe for €6.99/month",
+            type="primary",
+            key="create_stripe_checkout",
+            use_container_width=True,
+        ):
+            try:
+                checkout_url = billing_service.create_checkout_session(
+                    str(st.session_state.auth_uid),
+                    str(st.session_state.get("auth_email", "")),
+                    billing_state,
+                )
+            except Exception:
+                st.error("Stripe Checkout is temporarily unavailable.")
+            else:
+                st.session_state._billing_checkout_url = checkout_url
+        if checkout_url:
+            st.link_button(
+                "Continue securely to Stripe",
+                checkout_url,
+                use_container_width=True,
+                type="primary",
+            )
+    else:
+        st.info("Subscription checkout is being configured.")
+
+    action_col, account_col = st.columns(2)
+    with action_col:
+        if st.button(
+            "Refresh subscription",
+            key="refresh_subscription_status",
+            use_container_width=True,
+        ):
+            st.session_state.pop("_billing_checkout_url", None)
+            _current_billing_state(force=True)
+            st.rerun()
+    with account_col:
+        if st.button(
+            "Use another account",
+            key="beta_change_account",
+            use_container_width=True,
+        ):
+            _sign_out_current_user()
+            st.rerun()
     st.stop()
 
 
@@ -361,6 +496,12 @@ def _sign_out_current_user() -> None:
         "auth_email_verified",
         "auth_expires_at",
         "beta_access_granted",
+        "_access_tier",
+        "_billing_state",
+        "_billing_state_loaded_at",
+        "_billing_error",
+        "_billing_checkout_url",
+        "_billing_portal_url",
         "_cloud_workspace_loaded",
         "_cloud_last_saved_fingerprint",
         "_cloud_last_saved_at",
@@ -1775,6 +1916,10 @@ def schedule_live_deployment(
     library_id: str | None = None,
     portfolio_name: str = "",
 ):
+    if not _can_access_live_terminal():
+        raise PermissionError(
+            "Live Terminal is not available for subscription accounts."
+        )
     deploy_at = time.time()
     st.session_state.pending_live_deployments.append(
         {
@@ -1801,6 +1946,9 @@ def render_deploy_strategy_button(
     library_id: str | None = None,
     portfolio_name: str = "",
 ):
+    if not _can_access_live_terminal():
+        st.caption("Live deployment is not included in the subscription plan.")
+        return
     if isinstance(strategy_payload.get("portfolio"), dict):
         st.caption("Portfolio simulations are not deployable to the current single-market Live Terminal.")
         return
@@ -5580,13 +5728,18 @@ if pending_education_chapter_id:
         st.session_state.education_chapter_id = pending_education_chapter_id
 
 pending_workspace_mode = st.session_state.pop("pending_workspace_mode", None)
-if pending_workspace_mode in {"DSL Coding", "Natural Language", "Research", "Live Terminal", "Education"}:
+workspace_options = billing_service.workspace_options_for_access_tier(
+    _current_access_tier()
+)
+if st.session_state.get("workspace_mode") not in workspace_options:
+    st.session_state.workspace_mode = "DSL Coding"
+if pending_workspace_mode in workspace_options:
     st.session_state.workspace_mode = pending_workspace_mode
 
 with st.container(key="workspace_mode_switch_shell"):
     app_mode = st.segmented_control(
         "Workspace",
-        options=["DSL Coding", "Natural Language", "Research", "Live Terminal", "Education"],
+        options=workspace_options,
         key="workspace_mode",
         label_visibility="collapsed",
     )
@@ -5624,6 +5777,17 @@ with st.sidebar:
         else:
             saved_at = st.session_state.get("_cloud_last_saved_at")
             st.caption(f"Saved to Google Cloud{f' · {saved_at}' if saved_at else ''}")
+
+        access_tier = _current_access_tier()
+        if access_tier == billing_service.ACCESS_SUBSCRIBER:
+            st.caption("Plan: **PocketQuant €6.99/month**")
+            st.caption("Live Terminal: **not included**")
+            _render_billing_portal_button(
+                _current_billing_state(),
+                key_prefix="sidebar",
+            )
+        elif access_tier == billing_service.ACCESS_BETA:
+            st.caption("Plan: **Beta access**")
 
         if st.button("Sign out", key="sidebar_sign_out", use_container_width=True):
             _autosave_cloud_workspace()
@@ -6061,6 +6225,9 @@ if app_mode == "DSL Coding" and st.session_state.get("last_backtest_state") is n
     render_backtest_results(st.session_state.last_backtest_state)
 
 if app_mode == "Live Terminal":
+    if not _can_access_live_terminal():
+        st.error("Live Terminal is not available for subscription accounts.")
+        st.stop()
     render_live_deployment_queue()
     render_integrated_live_terminal()
 

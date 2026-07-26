@@ -1,0 +1,354 @@
+"""Stripe subscription and entitlement helpers for PocketQuant."""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+import os
+from typing import Any
+from urllib.parse import urlencode
+
+import cloud_persistence
+
+
+BILLING_DOCUMENT = "subscription"
+WEBHOOK_EVENT_COLLECTION = "pocketquant_stripe_webhook_events"
+PAID_ACCESS_STATUS = "active"
+ACCESS_NONE = "none"
+ACCESS_BETA = "beta"
+ACCESS_SUBSCRIBER = "subscriber"
+EXPECTED_CURRENCY = "eur"
+EXPECTED_UNIT_AMOUNT = 699
+EXPECTED_INTERVAL = "month"
+NON_LIVE_WORKSPACES = (
+    "DSL Coding",
+    "Natural Language",
+    "Research",
+    "Education",
+)
+
+
+class BillingConfigurationError(RuntimeError):
+    """Raised when the Stripe billing configuration is incomplete or unsafe."""
+
+
+def _env_bool(name: str, default: bool = False) -> bool:
+    value = os.getenv(name)
+    if value is None:
+        return default
+    return value.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def stripe_secret_key() -> str:
+    return str(os.getenv("STRIPE_SECRET_KEY", "")).strip()
+
+
+def stripe_price_id() -> str:
+    return str(os.getenv("STRIPE_PRICE_ID", "")).strip()
+
+
+def stripe_webhook_secret() -> str:
+    return str(os.getenv("STRIPE_WEBHOOK_SECRET", "")).strip()
+
+
+def public_app_url() -> str:
+    return str(
+        os.getenv(
+            "POCKETQUANT_PUBLIC_URL",
+            "https://betatest-rlgvv5jadq-ew.a.run.app",
+        )
+    ).strip().rstrip("/")
+
+
+def checkout_available() -> bool:
+    return bool(stripe_secret_key() and stripe_price_id() and public_app_url())
+
+
+def webhook_available() -> bool:
+    return bool(stripe_secret_key() and stripe_price_id() and stripe_webhook_secret())
+
+
+def _billing_reference(uid: str, client=None):
+    client = client or cloud_persistence._firestore_client()
+    profile_id = cloud_persistence.profile_document_id_from_uid(uid)
+    profile_ref = client.collection(cloud_persistence.PROFILE_COLLECTION).document(
+        profile_id
+    )
+    return profile_ref.collection("billing").document(BILLING_DOCUMENT)
+
+
+def load_billing_state(uid: str, client=None) -> dict[str, Any]:
+    if not str(uid or "").strip():
+        return {}
+    snapshot = _billing_reference(uid, client=client).get()
+    return snapshot.to_dict() or {} if snapshot.exists else {}
+
+
+def paid_subscription_is_active(state: Any) -> bool:
+    if not isinstance(state, dict):
+        return False
+    if str(state.get("status", "")).strip().lower() != PAID_ACCESS_STATUS:
+        return False
+    expected_price = stripe_price_id()
+    if not expected_price or str(state.get("stripe_price_id", "")) != expected_price:
+        return False
+    if _env_bool("STRIPE_REQUIRE_LIVE_MODE") and not bool(state.get("livemode")):
+        return False
+    return True
+
+
+def resolve_access_tier(*, beta_access_granted: bool, billing_state: Any) -> str:
+    if beta_access_granted:
+        return ACCESS_BETA
+    if paid_subscription_is_active(billing_state):
+        return ACCESS_SUBSCRIBER
+    return ACCESS_NONE
+
+
+def can_access_live_terminal(access_tier: str) -> bool:
+    """Only access-code beta accounts can ever open or deploy to Live Terminal."""
+
+    return str(access_tier) == ACCESS_BETA
+
+
+def workspace_options_for_access_tier(access_tier: str) -> list[str]:
+    options = list(NON_LIVE_WORKSPACES)
+    if can_access_live_terminal(access_tier):
+        options.insert(3, "Live Terminal")
+    return options
+
+
+def _stripe_module():
+    import stripe
+
+    stripe.api_key = stripe_secret_key()
+    return stripe
+
+
+def _require_checkout_configuration() -> tuple[Any, str]:
+    secret = stripe_secret_key()
+    price_id = stripe_price_id()
+    if not secret or not price_id:
+        raise BillingConfigurationError("Stripe Checkout is not configured yet.")
+    return _stripe_module(), price_id
+
+
+def _object_value(value: Any, key: str, default: Any = None) -> Any:
+    if isinstance(value, dict):
+        return value.get(key, default)
+    return getattr(value, key, default)
+
+
+def validate_configured_price(stripe_module=None) -> Any:
+    stripe_module, price_id = (
+        (stripe_module, stripe_price_id())
+        if stripe_module is not None
+        else _require_checkout_configuration()
+    )
+    if not price_id:
+        raise BillingConfigurationError("STRIPE_PRICE_ID is missing.")
+    price = stripe_module.Price.retrieve(price_id)
+    recurring = _object_value(price, "recurring", {}) or {}
+    if str(_object_value(price, "currency", "")).lower() != EXPECTED_CURRENCY:
+        raise BillingConfigurationError("The Stripe Price must use EUR.")
+    if int(_object_value(price, "unit_amount", 0) or 0) != EXPECTED_UNIT_AMOUNT:
+        raise BillingConfigurationError("The Stripe Price must be exactly EUR 6.99.")
+    if str(_object_value(recurring, "interval", "")) != EXPECTED_INTERVAL:
+        raise BillingConfigurationError("The Stripe Price must recur monthly.")
+    if not bool(_object_value(price, "active", False)):
+        raise BillingConfigurationError("The configured Stripe Price is inactive.")
+    return price
+
+
+def create_checkout_session(
+    uid: str,
+    email: str,
+    billing_state: dict[str, Any] | None = None,
+) -> str:
+    stripe_module, price_id = _require_checkout_configuration()
+    validate_configured_price(stripe_module)
+    normalized_uid = str(uid or "").strip()
+    if not normalized_uid:
+        raise ValueError("An authenticated Firebase user is required.")
+
+    state = billing_state or {}
+    existing_status = str(state.get("status", "")).strip().lower()
+    if existing_status in {"active", "trialing", "past_due", "unpaid", "paused"}:
+        raise BillingConfigurationError(
+            "This account already has a subscription. Use Manage billing instead."
+        )
+
+    success_query = urlencode({"billing": "success"})
+    cancel_query = urlencode({"billing": "cancelled"})
+    metadata = {
+        "firebase_uid": normalized_uid,
+        "pocketquant_access_tier": ACCESS_SUBSCRIBER,
+    }
+    parameters: dict[str, Any] = {
+        "mode": "subscription",
+        "line_items": [{"price": price_id, "quantity": 1}],
+        "client_reference_id": normalized_uid,
+        "metadata": metadata,
+        "subscription_data": {"metadata": metadata},
+        "success_url": f"{public_app_url()}/?{success_query}",
+        "cancel_url": f"{public_app_url()}/?{cancel_query}",
+        "billing_address_collection": "required",
+        "allow_promotion_codes": False,
+        "custom_text": {
+            "submit": {
+                "message": (
+                    "PocketQuant provides historical simulations and research "
+                    "tools, not investment advice. Live Terminal access is not "
+                    "included in this subscription."
+                )
+            }
+        },
+    }
+    if _env_bool("STRIPE_REQUIRE_TERMS_ACCEPTANCE", default=True):
+        parameters["consent_collection"] = {"terms_of_service": "required"}
+    customer_id = str(state.get("stripe_customer_id", "")).strip()
+    if customer_id:
+        parameters["customer"] = customer_id
+    elif str(email or "").strip():
+        parameters["customer_email"] = str(email).strip()
+    if _env_bool("STRIPE_AUTOMATIC_TAX_ENABLED"):
+        parameters["automatic_tax"] = {"enabled": True}
+        parameters["tax_id_collection"] = {"enabled": True}
+
+    session = stripe_module.checkout.Session.create(**parameters)
+    checkout_url = str(_object_value(session, "url", "") or "").strip()
+    if not checkout_url.startswith("https://checkout.stripe.com/"):
+        raise RuntimeError("Stripe did not return a valid Checkout URL.")
+    return checkout_url
+
+
+def create_customer_portal_session(customer_id: str) -> str:
+    stripe_module, _ = _require_checkout_configuration()
+    normalized_customer = str(customer_id or "").strip()
+    if not normalized_customer:
+        raise BillingConfigurationError("No Stripe customer is linked to this account.")
+    session = stripe_module.billing_portal.Session.create(
+        customer=normalized_customer,
+        return_url=public_app_url(),
+    )
+    portal_url = str(_object_value(session, "url", "") or "").strip()
+    if not portal_url.startswith("https://billing.stripe.com/"):
+        raise RuntimeError("Stripe did not return a valid billing portal URL.")
+    return portal_url
+
+
+def subscription_state_from_object(
+    subscription: Any,
+    *,
+    event_id: str,
+    event_type: str,
+    livemode: bool,
+) -> tuple[str, dict[str, Any]]:
+    metadata = _object_value(subscription, "metadata", {}) or {}
+    uid = str(_object_value(metadata, "firebase_uid", "") or "").strip()
+    if not uid:
+        raise ValueError("Stripe subscription metadata has no Firebase UID.")
+
+    items = _object_value(_object_value(subscription, "items", {}), "data", []) or []
+    price_id = ""
+    if items:
+        price = _object_value(items[0], "price", {}) or {}
+        price_id = str(_object_value(price, "id", "") or "")
+
+    state = {
+        "status": str(_object_value(subscription, "status", "") or "").lower(),
+        "stripe_customer_id": str(
+            _object_value(subscription, "customer", "") or ""
+        ),
+        "stripe_subscription_id": str(_object_value(subscription, "id", "") or ""),
+        "stripe_price_id": price_id,
+        "cancel_at_period_end": bool(
+            _object_value(subscription, "cancel_at_period_end", False)
+        ),
+        "current_period_end": _object_value(
+            subscription, "current_period_end", None
+        ),
+        "livemode": bool(livemode),
+        "last_event_id": str(event_id),
+        "last_event_type": str(event_type),
+        "updated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+    }
+    return uid, state
+
+
+def persist_subscription_state(
+    uid: str,
+    state: dict[str, Any],
+    *,
+    event_id: str,
+    client=None,
+) -> bool:
+    """Persist once per Stripe event. Returns False for a duplicate delivery."""
+
+    from google.cloud import firestore
+
+    client = client or cloud_persistence._firestore_client()
+    event_ref = client.collection(WEBHOOK_EVENT_COLLECTION).document(str(event_id))
+    billing_ref = _billing_reference(uid, client=client)
+    transaction = client.transaction()
+
+    @firestore.transactional
+    def commit(transaction):
+        if event_ref.get(transaction=transaction).exists:
+            return False
+        transaction.set(billing_ref, dict(state), merge=True)
+        transaction.set(
+            event_ref,
+            {
+                "profile_id": cloud_persistence.profile_document_id_from_uid(uid),
+                "event_type": str(state.get("last_event_type", "")),
+                "processed_at": datetime.now(timezone.utc).isoformat(
+                    timespec="seconds"
+                ),
+            },
+        )
+        return True
+
+    return bool(commit(transaction))
+
+
+def process_verified_stripe_event(event: Any, client=None) -> bool:
+    event_id = str(_object_value(event, "id", "") or "").strip()
+    event_type = str(_object_value(event, "type", "") or "").strip()
+    livemode = bool(_object_value(event, "livemode", False))
+    data_object = _object_value(_object_value(event, "data", {}), "object", {}) or {}
+    if not event_id:
+        raise ValueError("Stripe event has no ID.")
+
+    subscription = None
+    if event_type in {
+        "customer.subscription.created",
+        "customer.subscription.updated",
+        "customer.subscription.deleted",
+        "customer.subscription.paused",
+        "customer.subscription.resumed",
+    }:
+        subscription = data_object
+    elif event_type == "checkout.session.completed":
+        if str(_object_value(data_object, "mode", "")) != "subscription":
+            return False
+        subscription_id = str(
+            _object_value(data_object, "subscription", "") or ""
+        ).strip()
+        if not subscription_id:
+            return False
+        subscription = _stripe_module().Subscription.retrieve(subscription_id)
+    else:
+        return False
+
+    uid, state = subscription_state_from_object(
+        subscription,
+        event_id=event_id,
+        event_type=event_type,
+        livemode=livemode,
+    )
+    return persist_subscription_state(
+        uid,
+        state,
+        event_id=event_id,
+        client=client,
+    )

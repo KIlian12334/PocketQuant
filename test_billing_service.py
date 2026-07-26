@@ -1,0 +1,159 @@
+from types import SimpleNamespace
+
+import billing_service
+import billing_webhook
+
+
+class FakeStripe:
+    class Price:
+        retrieved = []
+
+        @classmethod
+        def retrieve(cls, price_id):
+            cls.retrieved.append(price_id)
+            return {
+                "id": price_id,
+                "active": True,
+                "currency": "eur",
+                "unit_amount": 699,
+                "recurring": {"interval": "month"},
+            }
+
+    class CheckoutSession:
+        created = []
+
+        @classmethod
+        def create(cls, **kwargs):
+            cls.created.append(kwargs)
+            return {"url": "https://checkout.stripe.com/c/pay/test"}
+
+    class PortalSession:
+        created = []
+
+        @classmethod
+        def create(cls, **kwargs):
+            cls.created.append(kwargs)
+            return {"url": "https://billing.stripe.com/p/session/test"}
+
+    checkout = SimpleNamespace(Session=CheckoutSession)
+    billing_portal = SimpleNamespace(Session=PortalSession)
+
+
+def configure_billing(monkeypatch):
+    monkeypatch.setenv("STRIPE_SECRET_KEY", "sk_test_example")
+    monkeypatch.setenv("STRIPE_PRICE_ID", "price_monthly_699")
+    monkeypatch.setenv(
+        "POCKETQUANT_PUBLIC_URL",
+        "https://betatest-rlgvv5jadq-ew.a.run.app",
+    )
+
+
+def test_subscription_access_never_includes_live_terminal(monkeypatch):
+    configure_billing(monkeypatch)
+    paid = {
+        "status": "active",
+        "stripe_price_id": "price_monthly_699",
+        "livemode": True,
+    }
+
+    tier = billing_service.resolve_access_tier(
+        beta_access_granted=False,
+        billing_state=paid,
+    )
+
+    assert tier == billing_service.ACCESS_SUBSCRIBER
+    assert billing_service.can_access_live_terminal(tier) is False
+    assert "Live Terminal" not in billing_service.workspace_options_for_access_tier(tier)
+    assert "Live Terminal" in billing_service.workspace_options_for_access_tier(
+        billing_service.ACCESS_BETA
+    )
+
+
+def test_unpaid_wrong_price_and_cancelled_subscriptions_are_denied(monkeypatch):
+    configure_billing(monkeypatch)
+    for state in (
+        {"status": "past_due", "stripe_price_id": "price_monthly_699"},
+        {"status": "unpaid", "stripe_price_id": "price_monthly_699"},
+        {"status": "canceled", "stripe_price_id": "price_monthly_699"},
+        {"status": "active", "stripe_price_id": "different_price"},
+    ):
+        assert billing_service.paid_subscription_is_active(state) is False
+
+
+def test_checkout_is_exact_subscription_and_carries_firebase_identity(monkeypatch):
+    configure_billing(monkeypatch)
+    monkeypatch.setattr(billing_service, "_stripe_module", lambda: FakeStripe)
+    FakeStripe.CheckoutSession.created.clear()
+
+    url = billing_service.create_checkout_session(
+        "firebase-uid-123",
+        "trader@example.com",
+        {},
+    )
+
+    assert url.startswith("https://checkout.stripe.com/")
+    parameters = FakeStripe.CheckoutSession.created[-1]
+    assert parameters["mode"] == "subscription"
+    assert parameters["line_items"] == [
+        {"price": "price_monthly_699", "quantity": 1}
+    ]
+    assert parameters["client_reference_id"] == "firebase-uid-123"
+    assert parameters["subscription_data"]["metadata"]["firebase_uid"] == (
+        "firebase-uid-123"
+    )
+    assert parameters["customer_email"] == "trader@example.com"
+    assert parameters["consent_collection"] == {"terms_of_service": "required"}
+
+
+def test_existing_problem_subscription_cannot_create_a_duplicate(monkeypatch):
+    configure_billing(monkeypatch)
+    monkeypatch.setattr(billing_service, "_stripe_module", lambda: FakeStripe)
+
+    try:
+        billing_service.create_checkout_session(
+            "firebase-uid-123",
+            "trader@example.com",
+            {"status": "past_due", "stripe_customer_id": "cus_123"},
+        )
+    except billing_service.BillingConfigurationError as exc:
+        assert "Manage billing" in str(exc)
+    else:
+        raise AssertionError("A second Checkout Session must not be created.")
+
+
+def test_subscription_event_extracts_price_status_and_uid():
+    subscription = {
+        "id": "sub_123",
+        "customer": "cus_123",
+        "status": "active",
+        "metadata": {"firebase_uid": "uid_123"},
+        "items": {"data": [{"price": {"id": "price_monthly_699"}}]},
+        "cancel_at_period_end": False,
+        "current_period_end": 1_800_000_000,
+    }
+
+    uid, state = billing_service.subscription_state_from_object(
+        subscription,
+        event_id="evt_123",
+        event_type="customer.subscription.updated",
+        livemode=True,
+    )
+
+    assert uid == "uid_123"
+    assert state["status"] == "active"
+    assert state["stripe_price_id"] == "price_monthly_699"
+    assert state["stripe_customer_id"] == "cus_123"
+    assert state["livemode"] is True
+
+
+def test_webhook_rejects_unsigned_payload(monkeypatch):
+    monkeypatch.setenv("STRIPE_WEBHOOK_SECRET", "whsec_test")
+    client = billing_webhook.app.test_client()
+
+    response = client.post(
+        "/stripe/webhook",
+        data=b'{"id":"evt_fake"}',
+        headers={"Stripe-Signature": "invalid"},
+    )
+
+    assert response.status_code == 400
