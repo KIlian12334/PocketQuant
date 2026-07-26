@@ -9,11 +9,11 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-COPY backtester_v5.py .
-COPY coinbase_live.py .
-COPY coinbase_ws_engine.py .
-COPY dsl_editor_assistant.py .
-COPY frontend.py .
+# Keep the Cloud Run image in sync with the modular application. PocketQuant now
+# loads research, portfolio, education, feature, chart, and generation modules
+# from separate top-level Python files, so an explicit legacy file list silently
+# deployed an old/incomplete application whenever a new module was added.
+COPY *.py ./
 COPY assets ./assets
 
 EXPOSE 8080
