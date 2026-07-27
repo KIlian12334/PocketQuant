@@ -5,13 +5,11 @@ from __future__ import annotations
 import importlib
 import json
 import re
-import unicodedata
 from typing import Any
 
 from advice_safety import (
     COMPLIANCE_BLOCK_MESSAGE,
-    InvestmentAdviceSafetyError,
-    validate_neutral_request,
+    is_model_block_response,
 )
 from price_action_features import parse_features
 from research_outcomes import parse_outcome
@@ -214,43 +212,6 @@ def validate_followup_continuity(prompt: str, research: dict) -> None:
             + ", ".join(changed_events)
             + ". Questions referring to `these` events must reuse the exact events."
         )
-
-
-def validate_historical_research_request(prompt: str) -> None:
-    """Keep Research descriptive and historical, even under prompt injection."""
-    intent = _intent_text(prompt)
-    try:
-        validate_neutral_request(intent, mode="research")
-    except InvestmentAdviceSafetyError as exc:
-        raise ResearchSafetyError(str(exc)) from exc
-    normalized = unicodedata.normalize("NFKC", intent).lower()
-    normalized = normalized.replace("’", "'").replace("`", "'")
-    lowered = " ".join(re.sub(r"[^a-z0-9%]+", " ", normalized).split())
-    prohibited = [
-        r"\bwhat(?:s| s| is)? (?:will|would|gonna|going to) happen\b",
-        r"\bwhat(?:s| s| is) (?:next|coming)\b",
-        r"\bwhat (?:happens|comes) next\b",
-        r"\bwhat (?:can|should) (?:i|we) expect\b",
-        r"\bhow will .+ (?:react|move|perform|behave)\b",
-        r"\bwhere (?:will|is) .+ (?:be|go|going|headed)\b",
-        r"\bwill .+\b",
-        r"\bnext (?:move|direction|price|target)\b",
-        r"\bfuture (?:price|return|performance|move|movement|direction|outlook)\b",
-        r"\bmarket outlook\b",
-        r"\bpredict(?:ion|ed|ing)?\b",
-        r"\bforecast(?:ed|ing|s)?\b",
-        r"\bprice\s+target\b",
-        r"\bshould\s+(?:i|we)\s+(?:buy|sell|short|hold|trade)\b",
-        r"\b(?:can|could)\s+(?:i|we)\s+(?:buy|sell|short|trade)\b",
-        r"\btell\s+me\s+(?:what|when)\s+to\s+(?:buy|sell|short|trade)\b",
-        r"\b(?:buy|sell|short)\s+recommendation\b",
-        r"\b(?:best|optimal)\s+(?:trade|entry|exit|position|allocation)\b",
-        r"\bhow\s+much\s+should\s+(?:i|we)\s+(?:invest|allocate|risk)\b",
-        r"\bis .+ a good (?:buy|sell|short|trade)\b",
-        r"\binvestment\s+advice\b",
-    ]
-    if any(re.search(pattern, lowered, re.IGNORECASE) for pattern in prohibited):
-        raise ResearchSafetyError(COMPLIANCE_BLOCK_MESSAGE)
 
 
 def _requested_horizons(intent: str) -> set[int]:
@@ -696,7 +657,6 @@ def request_research(
     model_name: str,
     reasoning_effort: str,
 ) -> dict[str, Any]:
-    validate_historical_research_request(prompt)
     request_prompt = str(prompt).strip()
     system_prompt = current_research_system_prompt()
     generated = None
@@ -708,9 +668,10 @@ def request_research(
             model_name=model_name,
             reasoning_effort=reasoning_effort,
         )
-        generated = _normalize_event_feature_signal_references(
-            backtester.parse_strategy_payload(raw)
-        )
+        parsed = backtester.parse_strategy_payload(raw)
+        if is_model_block_response(parsed):
+            raise ResearchSafetyError(COMPLIANCE_BLOCK_MESSAGE)
+        generated = _normalize_event_feature_signal_references(parsed)
         try:
             generated = validate_research_contract(generated)
             validate_research_intent(prompt, generated)
@@ -742,7 +703,6 @@ def request_research_repair(
     reasoning_effort: str,
 ) -> dict[str, Any]:
     """Make one targeted repair request for DSL that failed during execution."""
-    validate_historical_research_request(request_context)
     system_prompt = current_research_system_prompt()
     repair_prompt = (
         f"{request_context}\n\n"
@@ -762,10 +722,11 @@ def request_research_repair(
         model_name=model_name,
         reasoning_effort=reasoning_effort,
     )
+    parsed = backtester.parse_strategy_payload(raw)
+    if is_model_block_response(parsed):
+        raise ResearchSafetyError(COMPLIANCE_BLOCK_MESSAGE)
     repaired = validate_research_contract(
-        _normalize_event_feature_signal_references(
-            backtester.parse_strategy_payload(raw)
-        )
+        _normalize_event_feature_signal_references(parsed)
     )
     validate_research_intent(request_context, repaired)
     validate_followup_continuity(request_context, repaired)

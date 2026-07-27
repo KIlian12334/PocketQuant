@@ -6,8 +6,9 @@ from strategy_generation import request_strategy
 class FakeBacktester:
     system_prompt = "base prompt"
 
-    def __init__(self, validation_failures=0):
+    def __init__(self, validation_failures=0, *, block_response=False):
         self.validation_failures = validation_failures
+        self.block_response = block_response
         self.requests = []
 
     def request_strategy_from_llm(
@@ -26,6 +27,8 @@ class FakeBacktester:
                 "reasoning": reasoning_effort,
             }
         )
+        if self.block_response:
+            return {"request_blocked": True}
         return {"strategy_id": f"attempt_{len(self.requests)}"}
 
     def parse_strategy_payload(self, payload):
@@ -104,8 +107,8 @@ class SingleStrategyGenerationTests(unittest.TestCase):
         self.assertIn("ADVANCED FEATURES", system_prompt)
         self.assertIn("PORTFOLIO AND COMPLEX MULTI-ASSET MODE", system_prompt)
 
-    def test_personal_financial_request_is_blocked_before_model_call(self):
-        backtester = FakeBacktester()
+    def test_system_prompt_block_signal_is_not_compiled_as_a_strategy(self):
+        backtester = FakeBacktester(block_response=True)
 
         with self.assertRaisesRegex(ValueError, "neutral testing environment"):
             request_strategy(
@@ -115,7 +118,11 @@ class SingleStrategyGenerationTests(unittest.TestCase):
                 "low",
             )
 
-        self.assertEqual(backtester.requests, [])
+        self.assertEqual(len(backtester.requests), 1)
+        self.assertIn(
+            '{"request_blocked": true}',
+            backtester.requests[0]["system_prompt"],
+        )
 
 
 if __name__ == "__main__":

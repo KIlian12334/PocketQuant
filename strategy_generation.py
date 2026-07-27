@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from advice_safety import validate_neutral_request, with_anti_advice_system_policy
+from advice_safety import raise_if_model_blocked, with_anti_advice_system_policy
 
 
 CAPABILITY_NORMAL = "normal"
@@ -21,17 +21,12 @@ def request_strategy(
     advanced_features: bool = False,
     *,
     capability_mode: str | None = None,
-    safety_text: str | None = None,
 ) -> dict[str, Any]:
     """Generate one DSL strategy, allowing one correction for invalid DSL.
 
     This function intentionally has no strategy-count argument and no winner
     selection. One user request produces one model interpretation.
     """
-    validate_neutral_request(
-        safety_text if safety_text is not None else prompt_to_send,
-        mode="strategy",
-    )
     request_prompt = prompt_to_send
     strategy_payload = None
     generated_strategy_json = None
@@ -58,6 +53,7 @@ def request_strategy(
             reasoning_effort=reasoning_effort,
         )
         generated_strategy_json = backtester.parse_strategy_payload(strategy_payload)
+        raise_if_model_blocked(generated_strategy_json)
         try:
             generated_strategy_json = backtester.validate_strategy_contract(
                 generated_strategy_json

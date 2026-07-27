@@ -6171,9 +6171,6 @@ if action is not None:
 
     try:
         was_result_review_retry = bool(st.session_state.get("pending_result_review_retry"))
-        pending_nl_message = str(
-            st.session_state.get("pending_nl_chat_message", "")
-        ).strip()
         st.session_state.pending_result_review_retry = False
         st.session_state.pending_nl_chat_message = ""
         status.write("Loading backtester module.")
@@ -6190,7 +6187,6 @@ if action is not None:
         else:
             selected_model = st.session_state.selected_llm_model
             selected_reasoning_effort = st.session_state.selected_reasoning_effort
-            safety_text = pending_nl_message or user_prompt
             capability_mode = str(
                 st.session_state.get("strategy_capability_mode", CAPABILITY_NORMAL)
             )
@@ -6201,14 +6197,12 @@ if action is not None:
                 )
                 if was_result_review_retry:
                     review_text = st.session_state.retry_feedback_text
-                    safety_text = review_text
                     prompt_to_send = build_nl_chat_prompt(review_text)
                     append_nl_chat_message("user", review_text)
                     memory_context = build_strategy_memory_context(_strategy_memory_items())
                     if memory_context:
                         prompt_to_send = f"{memory_context}\n\n{prompt_to_send}"
                 else:
-                    safety_text = st.session_state.retry_feedback_text
                     prompt_to_send = build_retry_prompt(
                         st.session_state.user_prompt_text,
                         st.session_state.retry_feedback_text,
@@ -6226,7 +6220,6 @@ if action is not None:
                 selected_model,
                 selected_reasoning_effort,
                 capability_mode=capability_mode,
-                safety_text=safety_text,
             )
 
         if generated_strategy is None:

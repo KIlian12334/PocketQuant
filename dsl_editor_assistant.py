@@ -4,8 +4,7 @@ import time
 
 from advice_safety import (
     COMPLIANCE_BLOCK_MESSAGE,
-    InvestmentAdviceSafetyError,
-    validate_neutral_request,
+    is_model_block_response,
     with_anti_advice_system_policy,
 )
 from backtester_v5 import (
@@ -237,13 +236,6 @@ For edit_mode="none":
 DSL_EDITOR_ASSISTANT_SYSTEM_PROMPT = with_anti_advice_system_policy(
     DSL_EDITOR_ASSISTANT_SYSTEM_PROMPT
 )
-DSL_EDITOR_ASSISTANT_SYSTEM_PROMPT += """
-
-If an unsafe request reaches you despite the deterministic gate, return the normal
-response JSON object with `should_apply:false`, `edit_mode:"none"`, empty
-`replacements`, empty `updated_code`, and the compliance explanation in
-`reply_markdown`. Never modify the strategy for that request.
-"""
 
 
 def _trim_conversation_history(conversation: list[dict]) -> list[dict]:
@@ -278,6 +270,15 @@ def _build_editor_request_message(current_code: str, conversation: list[dict]) -
 def _normalize_editor_assistant_response(parsed: dict) -> dict:
     if not isinstance(parsed, dict):
         raise TypeError("DSL assistant response must be a JSON object.")
+    if is_model_block_response(parsed):
+        return {
+            "reply_markdown": COMPLIANCE_BLOCK_MESSAGE,
+            "change_summary": "Request blocked by the assistant safety policy.",
+            "should_apply": False,
+            "edit_mode": "none",
+            "replacements": [],
+            "updated_code": "",
+        }
 
     reply_markdown = str(parsed.get("reply_markdown", "")).strip()
     change_summary = str(parsed.get("change_summary", "")).strip()
@@ -334,27 +335,6 @@ def request_dsl_editor_assistant(
     advanced_features: bool = False,
     capability_mode: str | None = None,
 ) -> dict:
-    latest_user_message = next(
-        (
-            str(message.get("content", "")).strip()
-            for message in reversed(conversation)
-            if str(message.get("role", "")).strip().lower() == "user"
-            and str(message.get("content", "")).strip()
-        ),
-        "",
-    )
-    try:
-        validate_neutral_request(latest_user_message, mode="dsl")
-    except InvestmentAdviceSafetyError:
-        return {
-            "reply_markdown": COMPLIANCE_BLOCK_MESSAGE,
-            "change_summary": "Request blocked before model processing.",
-            "should_apply": False,
-            "edit_mode": "none",
-            "replacements": [],
-            "updated_code": "",
-        }
-
     api_key = load_openai_api_key()
     if not api_key:
         raise EnvironmentError(
