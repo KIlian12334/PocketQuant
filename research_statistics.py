@@ -30,6 +30,9 @@ def summarize_observations(frame: pd.DataFrame, *, seed: int = 731) -> pd.DataFr
             "positive_rate": np.nan,
             "mean_ci_low": np.nan,
             "mean_ci_high": np.nan,
+            "completion_rate": np.nan,
+            "km_median": np.nan,
+            "restricted_mean": np.nan,
         }
         if len(values):
             row.update(
@@ -49,6 +52,28 @@ def summarize_observations(frame: pd.DataFrame, *, seed: int = 731) -> pd.DataFr
                 ]
             else:
                 row["mean_ci_low"] = row["mean_ci_high"] = float(values[0])
+        if str(row["function"]).startswith("time_to_") and len(group):
+            row["completion_rate"] = float(1.0 - censored / len(group))
+            survival = kaplan_meier_table(group)
+            if not survival.empty:
+                median_rows = survival[
+                    survival["survival_probability"] <= 0.5
+                ]
+                if not median_rows.empty:
+                    row["km_median"] = float(median_rows.iloc[0]["bars"])
+                previous_time = 0.0
+                previous_survival = 1.0
+                restricted_mean = 0.0
+                for _, survival_row in survival.iterrows():
+                    current_time = float(survival_row["bars"])
+                    restricted_mean += (
+                        previous_survival * (current_time - previous_time)
+                    )
+                    previous_time = current_time
+                    previous_survival = float(
+                        survival_row["survival_probability"]
+                    )
+                row["restricted_mean"] = float(restricted_mean)
         rows.append(row)
     return pd.DataFrame(rows)
 

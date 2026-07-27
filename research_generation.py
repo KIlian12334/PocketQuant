@@ -7,6 +7,8 @@ import json
 import re
 from typing import Any
 
+import numpy as np
+
 from advice_safety import (
     COMPLIANCE_BLOCK_MESSAGE,
     is_model_block_response,
@@ -507,6 +509,155 @@ def validate_research_intent(prompt: str, research: dict) -> None:
         for name, expression in study.get("outcomes", {}).items()
     ]
     functions = {spec.function for spec in outcome_specs}
+
+    comparison_language = bool(
+        re.search(
+            r"\b(?:compare|comparison|compared|versus|vs\.?|contrast|difference|"
+            r"vergleiche|vergleichen|vergleich|gegenüber|gegenueber|unterschied)\b",
+            lowered,
+        )
+    )
+    baseline_comparison = bool(
+        re.search(
+            r"\b(?:baseline|unconditional|ordinary dates?|typical dates?|"
+            r"vergleichsdaten|normalen tagen|gewöhnlichen tagen|"
+            r"gewoehnlichen tagen)\b",
+            lowered,
+        )
+    )
+    explicit_cohort_pair = bool(
+        re.search(
+            r"\bupper\b.*\blower\b|\blower\b.*\bupper\b|"
+            r"\bobere[ns]?\b.*\buntere[ns]?\b|"
+            r"\buntere[ns]?\b.*\bobere[ns]?\b|"
+            r"\b(?:between|zwischen)\b.+\b(?:and|und)\b",
+            lowered,
+        )
+    )
+    asks_direct_comparison = comparison_language and (
+        not baseline_comparison or explicit_cohort_pair
+    )
+    if asks_direct_comparison:
+        contrasts = research.get("contrasts", [])
+        if not contrasts:
+            raise ValueError(
+                "Research intent asks for a direct cohort comparison. Create separate "
+                "events and studies with identical outcome keys, then add a top-level "
+                "`contrasts` entry naming the two studies."
+            )
+        contrasted_studies = {
+            str(contrast.get(key, ""))
+            for contrast in contrasts
+            for key in ("left_study", "right_study")
+            if isinstance(contrast, dict)
+        }
+        contrasted_anchors = {
+            str(study.get("anchor", ""))
+            for study in research.get("studies", [])
+            if str(study.get("id", "")) in contrasted_studies
+        }
+        if len(contrasted_anchors) < 2:
+            raise ValueError(
+                "A direct comparison requires at least two distinct event cohorts. "
+                "Do not combine both cases into one OR event."
+            )
+
+    if re.search(r"\b(?:bollinger|bollinger bands?|bollingerbänder|bollingerbaender)\b", lowered):
+        referenced = {
+            column
+            for comparison in comparisons
+            for field in ("field_a", "field_b")
+            for column in _comparison_column_references(comparison.get(field))
+        }
+        requests_upper = bool(re.search(r"\bupper\b|\bobere[ns]?\b", lowered))
+        requests_lower = bool(re.search(r"\blower\b|\buntere[ns]?\b", lowered))
+        if requests_upper and not any(
+            re.search(r"_bollingerupper-\d+$", column, re.IGNORECASE)
+            for column in referenced
+        ):
+            raise ValueError(
+                "Research intent asks for the upper Bollinger Band, but no comparison "
+                "uses the canonical `interval_asset_bollingerupper-lookback` column."
+            )
+        if requests_lower and not any(
+            re.search(r"_bollingerlower-\d+$", column, re.IGNORECASE)
+            for column in referenced
+        ):
+            raise ValueError(
+                "Research intent asks for the lower Bollinger Band, but no comparison "
+                "uses the canonical `interval_asset_bollingerlower-lookback` column."
+            )
+
+    asks_waiting_time = bool(
+        re.search(
+            r"\b(?:how long|time until|bars? until|candles? until|wie lange|"
+            r"dauerte(?:n)?(?: es)?(?: normalerweise)? bis|dauer bis)\b",
+            lowered,
+        )
+    )
+    drawdown_threshold = (
+        re.search(
+            r"(?P<value>\d+(?:[.,]\d+)?)\s*%\s*(?:dd|drawdown|draw-down)",
+            lowered,
+        )
+        or re.search(
+            r"(?:dd|drawdown|draw-down)\s*(?:of|von|um)?\s*"
+            r"(?P<value>\d+(?:[.,]\d+)?)\s*%",
+            lowered,
+        )
+    )
+    if asks_waiting_time and drawdown_threshold:
+        waiting_specs = [
+            spec
+            for spec in outcome_specs
+            if spec.function in {"time_to_drawdown", "time_to_threshold"}
+        ]
+        if not waiting_specs:
+            raise ValueError(
+                "Research intent asks for waiting time to a drawdown threshold. Use "
+                "`time_to_drawdown(source=(price); threshold=...; unit=...; "
+                "maximum_bars=...)`; a fixed-horizon drawdown cannot answer this."
+            )
+        requested_percent = float(
+            drawdown_threshold.group("value").replace(",", ".")
+        )
+        matching_threshold = False
+        for spec in waiting_specs:
+            try:
+                threshold = float(spec.arguments.get("threshold"))
+            except (TypeError, ValueError):
+                continue
+            unit = str(spec.arguments.get("unit", "fraction")).strip().lower()
+            measured_percent = (
+                threshold
+                if unit == "percent"
+                else threshold * 100.0
+                if unit == "fraction"
+                else np.nan
+            )
+            if not np.isfinite(measured_percent) or not np.isclose(
+                measured_percent,
+                requested_percent,
+            ):
+                continue
+            if spec.function == "time_to_threshold":
+                direction = str(
+                    spec.arguments.get("direction", "down")
+                ).strip().lower()
+                reference = str(
+                    spec.arguments.get("reference", "anchor")
+                ).strip().lower()
+                if direction != "down" or reference != "running_peak":
+                    continue
+            matching_threshold = True
+            break
+        if not matching_threshold:
+            raise ValueError(
+                f"Research intent asks for a {requested_percent:g}% drawdown. "
+                "The first-passage outcome must use the same threshold and measure "
+                "downward movement from the running peak."
+            )
+
     required_functions = []
     if re.search(r"\breturns?\b", lowered):
         if not functions.intersection({"forward_return", "return_to_event"}):
@@ -514,7 +665,9 @@ def validate_research_intent(prompt: str, research: dict) -> None:
     if re.search(r"\bvolatility\b|\bvol\b", lowered):
         if "forward_volatility" not in functions:
             required_functions.append("forward volatility")
-    if re.search(r"\bdrawdowns?\b", lowered):
+    if re.search(r"\bdrawdowns?\b", lowered) and not (
+        asks_waiting_time and drawdown_threshold
+    ):
         if "forward_drawdown" not in functions:
             required_functions.append("forward drawdown")
     if required_functions:

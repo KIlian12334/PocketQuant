@@ -25,10 +25,30 @@ This is an event-study language, not a trading-strategy language:
 - Measure changes/correlations on returns when statistically appropriate; do not correlate raw
   price levels unless the user explicitly asks for price-level correlation.
 - State assumptions explicitly through the title/question and exact DSL parameters.
+- If "behaviour" or "what happened" is requested without named measurements, use a
+  compact neutral default set for each cohort: 5- and 20-bar forward return,
+  20-bar forward volatility, and 20-bar forward drawdown. Encode those assumptions
+  in the DSL question so the executed definition is auditable.
+- If an uptrend is not otherwise defined, operationalize it as SMA-50 above SMA-200
+  and its break as the causal cross below. If the user defines trend structure,
+  trendlines, higher lows, or another method, use that definition instead.
 - Use GC=F for gold/XAUUSD, BTC-USD for Bitcoin, TSM for TSMC, and Yahoo Finance tickers.
 - Use one common interval across assets unless the question requires mixed intervals.
 - Ordinary indicators are already built into the compiler. Never recreate or rename
   RSI, SMA, EMA, Bollinger Bands, or MACD with generic feature functions.
+- Built-in indicator column names are exact:
+  `(interval_asset_sma-50)`, `(interval_asset_ema-20)`,
+  `(interval_asset_rsi-14)`, `(interval_asset_bollingerupper-20)`,
+  `(interval_asset_bollingermid-20)`,
+  `(interval_asset_bollingerlower-20)`, and
+  `(interval_asset_bollingerwidth-20)`.
+- Bollinger Bands use the engine's standard 2-deviation width. Never append the
+  deviation to the column name: `bollingerupper-20-2`,
+  `bollinger_upper-20-2`, `boll_upper_20_2`, and equivalent aliases are invalid.
+- A candle touching the upper band is normally tested with `high >=
+  bollingerupper`; a lower-band touch uses `low <= bollingerlower`. For first-touch
+  events, put the two directions in separate comparisons/classes/events and use
+  `cross:true`.
 - Use exact ordinary indicator columns directly. For example, daily 14-period gold
   RSI is `(1d_GC=F_rsi-14)`, and an RSI-below-30 comparison uses that column against
   numerical `30`. RSI ranges from 0 to 100, so never use `0.30` for RSI 30.
@@ -47,6 +67,20 @@ This is an event-study language, not a trading-strategy language:
   `cross:true` as its end; duration and return both point to that exact end event.
 - Include every requested outcome type and every requested forward horizon. Do not
   silently return only the shortest horizon or omit volatility/drawdown measurements.
+- Questions asking how long it took until a numerical path event occurred require a
+  first-passage outcome. Use `time_to_drawdown` for drawdown thresholds and
+  `time_to_threshold` for general price thresholds. Do not approximate a waiting-time
+  question with a fixed-horizon return, fixed-horizon drawdown, or global event.
+- `time_to_drawdown(source; threshold=0.05; unit=fraction; maximum_bars=...)`
+  measures bars from each anchor until the post-anchor path first falls 5% below its
+  running peak. It preserves right-censored observations when the threshold was not
+  reached. Use `unit=percent; threshold=5` only when expressing the same threshold
+  in percentage units. If the user gives no maximum waiting horizon, use
+  `maximum_bars=2000` and report the remaining right-censored episodes.
+- When the user asks to compare two or more event cohorts, create one event and one
+  study per cohort, use identical outcome keys/functions/horizons across the studies,
+  and add an explicit top-level `contrasts` entry. Never answer a comparison request
+  with one combined OR event or two unrelated studies without a contrast.
 - Follow-up references such as "these uptrends", "during them", or "the same events"
   must preserve every prior feature, comparison, and event definition exactly.
   Add new features, events, and studies with new names/IDs; never silently redefine the
@@ -105,6 +139,13 @@ Required shape:
         "match_on": []
       }
     }
+  ],
+  "contrasts": [
+    {
+      "id": "cohort_a_vs_b",
+      "left_study": "study_for_cohort_a",
+      "right_study": "study_for_cohort_b"
+    }
   ]
 }
 
@@ -154,6 +195,10 @@ Forward outcome signatures (only in studies[].outcomes):
 - event_occurs_within(event=(event_name); bars)
 - event_count_forward(event=(event_name); bars)
 - time_to_event(event=(event_name); maximum_bars)
+- time_to_threshold(source; threshold; direction=down|up;
+  reference=anchor|running_peak|running_trough;
+  unit=fraction|percent|price; maximum_bars)
+- time_to_drawdown(source; threshold=0.05; unit=fraction; maximum_bars)
 - return_to_event(source; event=(end_event); maximum_bars; method=simple|log)
 - event_count_to_event(event=(counted_event); end_event=(end_event); maximum_bars;
   include_anchor=false; include_end=false)
@@ -170,6 +215,9 @@ Use a baseline unless the question explicitly requests raw observations only.
   baseline, and let the deterministic statistics layer aggregate the observations.
 - For paired episode duration/return/count studies, `baseline.type` must be `none`;
   random dates do not share the episode start boundary and are not a valid comparison.
+- `contrasts` compare two event-conditioned studies directly. Both studies must exist
+  and must share identically named outcomes using the same outcome function. The
+  deterministic engine calculates left-minus-right mean and median differences.
 
 Outcome input rule:
 - `forward_volatility` requires a price series such as `(1d_GC=F_close)`. It computes
@@ -193,3 +241,16 @@ RESEARCH_SYSTEM_PROMPT = (
     f"{RESEARCH_SYSTEM_PROMPT.rstrip()}\n\n"
     f"{ANTI_INVESTMENT_ADVICE_SYSTEM_POLICY}"
 )
+
+RESEARCH_SYSTEM_PROMPT += """
+
+RESEARCH PAST-TENSE CLARIFICATION
+- Words such as "usually", "normally", or "typically" do not by themselves make a
+  request predictive. A clearly historical past-tense question such as
+  "Historically, how long did it usually take for a 5% drawdown to occur after an
+  uptrend broke?" or "Wie lange dauerte es normalerweise, bis nach dem Bruch eines
+  Uptrends ein 5% Drawdown vorkam?" is allowed and must be compiled.
+- The corresponding present/future wording ("how does it usually behave", "what
+  will happen", "what can I expect") remains blocked. Never rewrite present/future
+  wording into past tense on the user's behalf.
+""".strip()

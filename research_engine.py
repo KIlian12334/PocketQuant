@@ -31,6 +31,7 @@ class ResearchResult:
     research: dict
     compiled_frame: pd.DataFrame
     studies: list[dict[str, Any]]
+    contrasts: list[dict[str, Any]]
     answer: str
 
 
@@ -147,10 +148,13 @@ def _outcome_horizon(study: dict) -> int:
 
 
 def _is_paired_episode_study(study: dict) -> bool:
-    """Episode outcomes terminate at their named event, not a fixed overlap window."""
+    """Variable-horizon outcomes terminate at an event/threshold, not a fixed window."""
     return any(
-        parse_outcome(name, expression).function
-        in {"time_to_event", "return_to_event", "event_count_to_event"}
+        (
+            parse_outcome(name, expression).function.startswith("time_to_")
+            or parse_outcome(name, expression).function
+            in {"return_to_event", "event_count_to_event"}
+        )
         for name, expression in study.get("outcomes", {}).items()
     )
 
@@ -285,8 +289,157 @@ def run_research(
                 "survival": survival,
             }
         )
-    answer = format_research_answer(research, study_results, len(frame))
-    return ResearchResult(research, frame, study_results, answer)
+    contrast_results = _build_study_contrasts(research, study_results)
+    answer = format_research_answer(
+        research,
+        study_results,
+        contrast_results,
+        len(frame),
+    )
+    return ResearchResult(
+        research,
+        frame,
+        study_results,
+        contrast_results,
+        answer,
+    )
+
+
+def _build_study_contrasts(
+    research: dict,
+    studies: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    by_id = {str(study["id"]): study for study in studies}
+    results: list[dict[str, Any]] = []
+    for definition in research.get("contrasts", []):
+        left = by_id[str(definition["left_study"])]
+        right = by_id[str(definition["right_study"])]
+        left_summary = left["summary"]
+        right_summary = right["summary"]
+        rows: list[dict[str, Any]] = []
+        if not left_summary.empty and not right_summary.empty:
+            left_by_outcome = left_summary.set_index("outcome", drop=False)
+            right_by_outcome = right_summary.set_index("outcome", drop=False)
+            for outcome in sorted(
+                set(left_by_outcome.index) & set(right_by_outcome.index)
+            ):
+                left_row = left_by_outcome.loc[outcome]
+                right_row = right_by_outcome.loc[outcome]
+                function_name = str(left_row.get("function", ""))
+                waiting_time = function_name.startswith("time_to_")
+                left_mean = float(
+                    left_row.get(
+                        "restricted_mean" if waiting_time else "mean",
+                        np.nan,
+                    )
+                )
+                right_mean = float(
+                    right_row.get(
+                        "restricted_mean" if waiting_time else "mean",
+                        np.nan,
+                    )
+                )
+                left_median = float(
+                    left_row.get(
+                        "km_median" if waiting_time else "median",
+                        np.nan,
+                    )
+                )
+                right_median = float(
+                    right_row.get(
+                        "km_median" if waiting_time else "median",
+                        np.nan,
+                    )
+                )
+                left_values = pd.to_numeric(
+                    left["observations"].loc[
+                        left["observations"]["outcome"] == outcome,
+                        "value",
+                    ],
+                    errors="coerce",
+                ).dropna().to_numpy(dtype=float)
+                right_values = pd.to_numeric(
+                    right["observations"].loc[
+                        right["observations"]["outcome"] == outcome,
+                        "value",
+                    ],
+                    errors="coerce",
+                ).dropna().to_numpy(dtype=float)
+                difference_ci_low = np.nan
+                difference_ci_high = np.nan
+                if not waiting_time and len(left_values) and len(right_values):
+                    rng = np.random.default_rng(731)
+                    bootstrap_difference = (
+                        rng.choice(
+                            left_values,
+                            size=(1000, len(left_values)),
+                            replace=True,
+                        ).mean(axis=1)
+                        - rng.choice(
+                            right_values,
+                            size=(1000, len(right_values)),
+                            replace=True,
+                        ).mean(axis=1)
+                    )
+                    difference_ci_low, difference_ci_high = [
+                        float(value)
+                        for value in np.quantile(
+                            bootstrap_difference,
+                            [0.025, 0.975],
+                        )
+                    ]
+                rows.append(
+                    {
+                        "outcome": str(outcome),
+                        "function": function_name,
+                        "comparison_statistic": (
+                            "restricted_mean_and_km_median"
+                            if waiting_time
+                            else "arithmetic_mean_and_median"
+                        ),
+                        "left_mean": left_mean,
+                        "right_mean": right_mean,
+                        "mean_difference": left_mean - right_mean,
+                        "left_median": left_median,
+                        "right_median": right_median,
+                        "median_difference": left_median - right_median,
+                        "mean_difference_ci_low": difference_ci_low,
+                        "mean_difference_ci_high": difference_ci_high,
+                        "left_positive_rate": float(
+                            left_row.get(
+                                "completion_rate"
+                                if waiting_time
+                                else "positive_rate",
+                                np.nan,
+                            )
+                        ),
+                        "right_positive_rate": float(
+                            right_row.get(
+                                "completion_rate"
+                                if waiting_time
+                                else "positive_rate",
+                                np.nan,
+                            )
+                        ),
+                        "left_observations": int(
+                            left_row.get("observations", 0)
+                        ),
+                        "right_observations": int(
+                            right_row.get("observations", 0)
+                        ),
+                    }
+                )
+        results.append(
+            {
+                "id": str(definition["id"]),
+                "left_study": str(definition["left_study"]),
+                "right_study": str(definition["right_study"]),
+                "left_event_count": int(left["event_count"]),
+                "right_event_count": int(right["event_count"]),
+                "summary": pd.DataFrame(rows),
+            }
+        )
+    return results
 
 
 def _number(value: Any) -> str:
@@ -316,7 +469,12 @@ def _outcome_number(value: Any, function_name: str) -> str:
     return _number(value)
 
 
-def format_research_answer(research: dict, studies: list[dict[str, Any]], rows: int) -> str:
+def format_research_answer(
+    research: dict,
+    studies: list[dict[str, Any]],
+    contrasts: list[dict[str, Any]],
+    rows: int,
+) -> str:
     lines = [
         f"**Answer to: {research['question']}**",
         "",
@@ -340,13 +498,24 @@ def format_research_answer(research: dict, studies: list[dict[str, Any]], rows: 
             continue
         for _, row in summary.iterrows():
             function_name = str(row.get("function", ""))
-            if function_name == "time_to_event" and int(row.get("censored", 0)):
+            if function_name.startswith("time_to_") and int(row.get("censored", 0)):
                 reached = int(row["observations"]) - int(row["censored"])
-                lines.append(
+                sentence = (
                     f"- `{row['outcome']}`: the event was observed in {reached} of "
                     f"{int(row['observations'])} observations; {int(row['censored'])} were "
-                    "right-censored. Use the survival table for the waiting-time distribution."
+                    "right-censored"
                 )
+                km_median = float(row.get("km_median", np.nan))
+                restricted_mean = float(row.get("restricted_mean", np.nan))
+                if np.isfinite(km_median):
+                    sentence += f"; Kaplan-Meier median {km_median:.2f} bars"
+                else:
+                    sentence += "; the Kaplan-Meier median was not reached"
+                if np.isfinite(restricted_mean):
+                    sentence += (
+                        f"; restricted mean waiting time {restricted_mean:.2f} bars"
+                    )
+                lines.append(sentence + ".")
                 continue
             sentence = (
                 f"- `{row['outcome']}`: median {_outcome_number(row['median'], function_name)}, "
@@ -362,6 +531,36 @@ def format_research_answer(research: dict, studies: list[dict[str, Any]], rows: 
             if int(row.get("censored", 0)):
                 sentence += f"; {int(row['censored'])} right-censored observations"
             lines.append(sentence + ".")
+    for contrast in contrasts:
+        lines.extend(
+            [
+                "",
+                f"**{contrast['id']}** — direct historical contrast of "
+                f"`{contrast['left_study']}` minus `{contrast['right_study']}`.",
+            ]
+        )
+        summary = contrast["summary"]
+        if summary.empty:
+            lines.append(
+                "No shared complete numerical outcomes were available for this contrast."
+            )
+            continue
+        for _, row in summary.iterrows():
+            function_name = str(row.get("function", ""))
+            mean_label = (
+                "restricted mean waiting time"
+                if function_name.startswith("time_to_")
+                else "mean"
+            )
+            lines.append(
+                f"- `{row['outcome']}`: "
+                f"{contrast['left_study']} {mean_label} "
+                f"{_outcome_number(row['left_mean'], function_name)}, "
+                f"{contrast['right_study']} {mean_label} "
+                f"{_outcome_number(row['right_mean'], function_name)}, "
+                f"direct difference "
+                f"{_outcome_number(row['mean_difference'], function_name)}."
+            )
     lines.extend(
         [
             "",

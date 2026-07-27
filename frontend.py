@@ -4177,6 +4177,17 @@ def _research_result_state(
             }
             for study in result.studies
         ],
+        "contrasts": [
+            {
+                "id": contrast["id"],
+                "left_study": contrast["left_study"],
+                "right_study": contrast["right_study"],
+                "left_event_count": contrast["left_event_count"],
+                "right_event_count": contrast["right_event_count"],
+                "summary": contrast["summary"].copy(),
+            }
+            for contrast in getattr(result, "contrasts", [])
+        ],
     }
     if isinstance(narration, dict):
         state["narration"] = copy.deepcopy(narration)
@@ -4256,6 +4267,20 @@ def _render_research_result(result_state: dict, message_key: str) -> None:
                     mime="text/csv",
                     key=f"research_observations_download_{message_key}_{study_index}",
                 )
+    for contrast in result_state.get("contrasts", []):
+        with st.expander(
+            f"Contrast · {contrast.get('id', 'comparison')}",
+            expanded=False,
+        ):
+            st.caption(
+                f"{contrast.get('left_study', 'left')} "
+                f"({int(contrast.get('left_event_count', 0))} events) versus "
+                f"{contrast.get('right_study', 'right')} "
+                f"({int(contrast.get('right_event_count', 0))} events)"
+            )
+            summary = contrast.get("summary")
+            if isinstance(summary, pd.DataFrame) and not summary.empty:
+                st.dataframe(summary, hide_index=True, use_container_width=True)
 
 
 def _process_pending_research() -> None:

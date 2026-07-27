@@ -507,6 +507,15 @@ RESEARCH_OUTCOME_SIGNATURES = {
     "event_occurs_within": "event_occurs_within(event; bars)",
     "event_count_forward": "event_count_forward(event; bars)",
     "time_to_event": "time_to_event(event; maximum_bars)",
+    "time_to_threshold": (
+        "time_to_threshold(source; threshold; direction=down|up; "
+        "reference=anchor|running_peak|running_trough; "
+        "unit=fraction|percent|price; maximum_bars)"
+    ),
+    "time_to_drawdown": (
+        "time_to_drawdown(source; threshold=0.05; "
+        "unit=fraction|percent; maximum_bars)"
+    ),
     "return_to_event": "return_to_event(source; event; maximum_bars; method=simple|log)",
     "event_count_to_event": "event_count_to_event(event; end_event; maximum_bars; include_anchor=false; include_end=false)",
     "forward_correlation": "forward_correlation(source_a; source_b; bars; method=returns|levels)",

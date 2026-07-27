@@ -50,6 +50,16 @@ def _text(args: dict[str, Any], key: str, default: str) -> str:
     return str(value).strip().lower()
 
 
+def _float(args: dict[str, Any], key: str, default: float) -> float:
+    try:
+        value = float(args.get(key, default))
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"Outcome parameter `{key}` must be numerical.") from exc
+    if not np.isfinite(value):
+        raise ValueError(f"Outcome parameter `{key}` must be finite.")
+    return value
+
+
 def _future_values(
     df: pd.DataFrame,
     position: int,
@@ -203,6 +213,77 @@ def outcome_time_to_event(df: pd.DataFrame, pos: int, args: dict[str, Any]):
     return _standard(float(observed), observed == maximum, observed, censored=True)
 
 
+def outcome_time_to_threshold(df: pd.DataFrame, pos: int, args: dict[str, Any]):
+    """First passage time to a path-dependent price threshold."""
+    maximum = _integer(args, "maximum_bars", 2000)
+    anchor, future, _ = _future_values(
+        df,
+        pos,
+        _column(args, "source"),
+        maximum,
+    )
+    if not np.isfinite(anchor):
+        return _standard(np.nan, False, 0, censored=True)
+
+    threshold = _float(args, "threshold", 0.05)
+    direction = _text(args, "direction", "down")
+    reference_mode = _text(args, "reference", "anchor")
+    unit = _text(args, "unit", "fraction")
+    if direction not in {"down", "up"}:
+        raise ValueError("time_to_threshold direction must be `down` or `up`.")
+    if reference_mode not in {"anchor", "running_peak", "running_trough"}:
+        raise ValueError(
+            "time_to_threshold reference must be `anchor`, `running_peak`, "
+            "or `running_trough`."
+        )
+    if unit not in {"fraction", "percent", "price"}:
+        raise ValueError(
+            "time_to_threshold unit must be `fraction`, `percent`, or `price`."
+        )
+    if unit != "price" and threshold <= 0:
+        raise ValueError(
+            "time_to_threshold threshold must be positive for fraction/percent units."
+        )
+
+    running_peak = float(anchor)
+    running_trough = float(anchor)
+    for elapsed, current in enumerate(future, start=1):
+        if not np.isfinite(current):
+            continue
+        running_peak = max(running_peak, float(current))
+        running_trough = min(running_trough, float(current))
+        reference = (
+            float(anchor)
+            if reference_mode == "anchor"
+            else running_peak
+            if reference_mode == "running_peak"
+            else running_trough
+        )
+        if unit == "price":
+            hit = current <= threshold if direction == "down" else current >= threshold
+        else:
+            scale = threshold / 100.0 if unit == "percent" else threshold
+            if reference == 0 or not np.isfinite(reference):
+                hit = False
+            else:
+                change = float(current) / reference - 1.0
+                hit = change <= -scale if direction == "down" else change >= scale
+        if hit:
+            return _standard(float(elapsed), True, elapsed, censored=False)
+
+    observed = len(future)
+    return _standard(float(observed), observed == maximum, observed, censored=True)
+
+
+def outcome_time_to_drawdown(df: pd.DataFrame, pos: int, args: dict[str, Any]):
+    """First passage time to a drawdown from the post-anchor running peak."""
+    updated = dict(args)
+    updated["direction"] = "down"
+    updated["reference"] = "running_peak"
+    updated.setdefault("unit", "fraction")
+    return outcome_time_to_threshold(df, pos, updated)
+
+
 def _next_event_position(
     df: pd.DataFrame,
     pos: int,
@@ -309,6 +390,14 @@ OUTCOME_REGISTRY: dict[str, OutcomeFunction] = {
     "event_occurs_within": OutcomeFunction(outcome_event_occurs, "Whether another named event occurs within N rows."),
     "event_count_forward": OutcomeFunction(outcome_event_count, "Number of named event pulses in the future window."),
     "time_to_event": OutcomeFunction(outcome_time_to_event, "Rows until a named event, with right-censoring."),
+    "time_to_threshold": OutcomeFunction(
+        outcome_time_to_threshold,
+        "Bars until price first crosses a path-dependent threshold, with right-censoring.",
+    ),
+    "time_to_drawdown": OutcomeFunction(
+        outcome_time_to_drawdown,
+        "Bars until a requested drawdown from the post-event running peak, with right-censoring.",
+    ),
     "return_to_event": OutcomeFunction(
         outcome_return_to_event,
         "Return from the anchor price to the first named end event.",
@@ -320,6 +409,23 @@ OUTCOME_REGISTRY: dict[str, OutcomeFunction] = {
     "forward_correlation": OutcomeFunction(outcome_forward_correlation, "Correlation between two future paths."),
 }
 
+_REQUIRED_COLUMN_ARGUMENTS = {
+    "forward_return": ("source",),
+    "forward_change": ("source",),
+    "forward_volatility": ("source",),
+    "forward_extreme": ("source",),
+    "forward_drawdown": ("source",),
+    "forward_path_efficiency": ("source",),
+    "event_occurs_within": ("event",),
+    "event_count_forward": ("event",),
+    "time_to_event": ("event",),
+    "time_to_threshold": ("source",),
+    "time_to_drawdown": ("source",),
+    "return_to_event": ("source", "event"),
+    "event_count_to_event": ("event", "end_event"),
+    "forward_correlation": ("source_a", "source_b"),
+}
+
 
 def validate_outcomes(outcomes: Any) -> None:
     if not isinstance(outcomes, dict) or not outcomes:
@@ -329,6 +435,13 @@ def validate_outcomes(outcomes: Any) -> None:
         if spec.function not in OUTCOME_REGISTRY:
             available = ", ".join(sorted(OUTCOME_REGISTRY))
             raise ValueError(f"Unknown outcome `{spec.function}`. Available outcomes: {available}")
+        for argument_name in _REQUIRED_COLUMN_ARGUMENTS.get(spec.function, ()):
+            value = spec.arguments.get(argument_name)
+            if not isinstance(value, dict) or not value.get("column"):
+                raise ValueError(
+                    f"Outcome `{spec.output}` using `{spec.function}` requires "
+                    f"column argument `{argument_name}=(...)`."
+                )
 
 
 def evaluate_outcomes(

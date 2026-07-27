@@ -87,9 +87,27 @@ def deterministic_result_for_narration(result) -> dict:
                 "survival": survival_rows,
             }
         )
+    contrasts = []
+    for contrast in getattr(result, "contrasts", []):
+        summary = contrast.get("summary")
+        contrasts.append(
+            {
+                "contrast_id": contrast.get("id"),
+                "left_study": contrast.get("left_study"),
+                "right_study": contrast.get("right_study"),
+                "left_event_count": int(contrast.get("left_event_count", 0)),
+                "right_event_count": int(contrast.get("right_event_count", 0)),
+                "summary": (
+                    [_json_value(row) for row in summary.to_dict(orient="records")]
+                    if isinstance(summary, pd.DataFrame)
+                    else []
+                ),
+            }
+        )
     return {
         "aligned_observation_rows": int(len(result.compiled_frame)),
         "studies": studies,
+        "contrasts": contrasts,
     }
 
 

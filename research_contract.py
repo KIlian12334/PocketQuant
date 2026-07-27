@@ -27,6 +27,115 @@ _STANDARD_INDICATOR_REFERENCES = {
 }
 
 
+def _canonical_indicator_column(column: str) -> str:
+    """Normalize model-friendly indicator aliases at the Research boundary."""
+    interval_pattern = "|".join(re.escape(value) for value in bt.intervals)
+    match = re.match(
+        rf"^(?P<interval>{interval_pattern})_(?P<asset>[^_]+)_(?P<field>.+)$",
+        str(column).strip(),
+        re.IGNORECASE,
+    )
+    if not match:
+        return str(column).strip()
+    interval = match.group("interval").lower()
+    asset = match.group("asset")
+    field = match.group("field").strip().lower()
+
+    band = re.fullmatch(
+        r"(?:bollinger|boll|bb)[_-]?"
+        r"(?P<side>upper|lower|mid|middle|width)"
+        r"[-_]?(?P<lookback>\d+)"
+        r"(?:[-_](?P<sigma>\d+(?:\.\d+)?))?",
+        field,
+    )
+    if band:
+        sigma = band.group("sigma")
+        if sigma is None or float(sigma) == float(bt.bollinger_sigma):
+            side = "mid" if band.group("side") == "middle" else band.group("side")
+            return (
+                f"{interval}_{asset}_bollinger{side}-"
+                f"{int(band.group('lookback'))}"
+            )
+
+    moving = re.fullmatch(
+        r"(?P<name>sma|ema|rsi)[-_]?(?P<lookback>\d+)",
+        field,
+    )
+    if moving:
+        return (
+            f"{interval}_{asset}_{moving.group('name')}-"
+            f"{int(moving.group('lookback'))}"
+        )
+
+    macd = re.fullmatch(
+        r"macd[-_]?(?P<part>line|signal|hist|histogram)",
+        field,
+    )
+    if macd:
+        part = "hist" if macd.group("part") == "histogram" else macd.group("part")
+        return f"{interval}_{asset}_macd{part}"
+    return str(column).strip()
+
+
+def _rewrite_indicator_columns(expression: str) -> str:
+    return _COLUMN_RE.sub(
+        lambda match: f"({_canonical_indicator_column(match.group(1))})",
+        str(expression),
+    )
+
+
+def _normalize_research_indicator_references(research: dict) -> None:
+    for comparison in research.get("comparisons", []):
+        if not isinstance(comparison, dict):
+            continue
+        for field in ("field_a", "field_b"):
+            if isinstance(comparison.get(field), str):
+                comparison[field] = _rewrite_indicator_columns(
+                    comparison[field]
+                )
+    features = research.get("features", {})
+    if isinstance(features, dict):
+        for name, expression in list(features.items()):
+            if isinstance(expression, str):
+                features[name] = _rewrite_indicator_columns(expression)
+    for study in research.get("studies", []):
+        if not isinstance(study, dict):
+            continue
+        outcomes = study.get("outcomes", {})
+        if isinstance(outcomes, dict):
+            for name, expression in list(outcomes.items()):
+                if isinstance(expression, str):
+                    outcomes[name] = _rewrite_indicator_columns(expression)
+        baseline = study.get("baseline", {})
+        if isinstance(baseline, dict):
+            baseline["match_on"] = [
+                _rewrite_indicator_columns(value)
+                if isinstance(value, str)
+                else value
+                for value in baseline.get("match_on", [])
+            ]
+
+
+def _validate_builtin_indicator_references(research: dict) -> None:
+    generated = set(research.get("features", {})) | set(research.get("events", {}))
+    for column in referenced_columns(research):
+        if column in generated:
+            continue
+        lowered = str(column).lower()
+        if re.search(r"_(?:bollinger|boll|bb)", lowered) and not re.search(
+            r"_bollinger(?:upper|mid|lower|width)-\d+$",
+            lowered,
+        ):
+            raise ValueError(
+                f"Unsupported Bollinger column `{column}`. Research uses "
+                "`interval_asset_bollingerupper-lookback`, "
+                "`interval_asset_bollingermid-lookback`, and "
+                "`interval_asset_bollingerlower-lookback`; the standard deviation "
+                f"multiplier is fixed at {bt.bollinger_sigma:g} and is not part of "
+                "the column name."
+            )
+
+
 def _normalize_research_classes(research: dict) -> None:
     """Normalize model-friendly class labels and mistaken comparison IDs.
 
@@ -248,6 +357,7 @@ def validate_research_contract(payload: Any) -> dict:
     if not isinstance(payload, dict):
         raise ValueError("Research DSL must be one JSON object.")
     research = bt.normalize_strategy_asset_aliases(payload)
+    _normalize_research_indicator_references(research)
     research_id = str(research.get("research_id", "")).strip()
     if not research_id:
         raise ValueError("Research DSL requires `research_id`.")
@@ -257,6 +367,7 @@ def validate_research_contract(payload: Any) -> dict:
     feature_functions = _validate_indicator_feature_semantics(
         research.get("features", {})
     )
+    _validate_builtin_indicator_references(research)
     _normalize_research_classes(research)
     _, classes = _validate_comparisons(research.get("comparisons"))
 
@@ -385,6 +496,79 @@ def validate_research_contract(payload: Any) -> dict:
             raise ValueError("baseline.match_on must be a list.")
         baseline["match_on"] = [str(value) for value in match_on]
         study["baseline"] = baseline
+
+    contrasts = research.get("contrasts", [])
+    if contrasts in (None, False):
+        contrasts = []
+    if not isinstance(contrasts, list):
+        raise ValueError("Research DSL `contrasts` must be a list.")
+    contrast_ids: set[str] = set()
+    studies_by_id = {
+        str(study["id"]): study
+        for study in studies
+    }
+    for position, contrast in enumerate(contrasts, start=1):
+        if not isinstance(contrast, dict):
+            raise ValueError(f"Research contrast {position} must be an object.")
+        contrast_id = str(contrast.get("id", "")).strip()
+        if not _NAME_RE.fullmatch(contrast_id):
+            raise ValueError(f"Research contrast {position} has an invalid id.")
+        if contrast_id in contrast_ids:
+            raise ValueError(f"Duplicate research contrast id `{contrast_id}`.")
+        contrast_ids.add(contrast_id)
+        left = str(contrast.get("left_study", "")).strip()
+        right = str(contrast.get("right_study", "")).strip()
+        if left not in studies_by_id or right not in studies_by_id:
+            raise ValueError(
+                f"Contrast `{contrast_id}` references unknown studies. "
+                "Both left_study and right_study must name an existing study."
+            )
+        if left == right:
+            raise ValueError(
+                f"Contrast `{contrast_id}` must compare two different studies."
+            )
+        left_outcomes = studies_by_id[left].get("outcomes", {})
+        right_outcomes = studies_by_id[right].get("outcomes", {})
+        shared = sorted(set(left_outcomes) & set(right_outcomes))
+        if not shared:
+            raise ValueError(
+                f"Contrast `{contrast_id}` has no identically named outcomes in "
+                f"`{left}` and `{right}`. Use the same outcome keys for both cohorts."
+            )
+        incompatible = []
+        for name in shared:
+            left_spec = parse_outcome(name, left_outcomes[name])
+            right_spec = parse_outcome(name, right_outcomes[name])
+            left_parameters = {
+                key: value
+                for key, value in left_spec.arguments.items()
+                if not isinstance(value, dict)
+            }
+            right_parameters = {
+                key: value
+                for key, value in right_spec.arguments.items()
+                if not isinstance(value, dict)
+            }
+            if (
+                left_spec.function != right_spec.function
+                or left_parameters != right_parameters
+            ):
+                incompatible.append(name)
+        if incompatible:
+            raise ValueError(
+                f"Contrast `{contrast_id}` uses different outcome functions or "
+                "parameters for: "
+                + ", ".join(incompatible)
+                + ". Comparable cohorts must use the same function, horizon, "
+                "threshold, and method per outcome key."
+            )
+        contrast["id"] = contrast_id
+        contrast["left_study"] = left
+        contrast["right_study"] = right
+    if contrasts:
+        research["contrasts"] = contrasts
+    else:
+        research.pop("contrasts", None)
     return research
 
 

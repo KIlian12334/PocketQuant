@@ -34,6 +34,13 @@ The visible answer must be one sentence:
 - When positive_rate is supplied, you may express its complement as the historical
   negative-return rate when that is clearer.
 - Compare with the supplied baseline when it materially changes the interpretation.
+- When `contrasts` are supplied, make the direct cohort comparison the center of the
+  sentence. Use its left mean, right mean, and left-minus-right difference rather
+  than separately narrating two studies and leaving the comparison implicit.
+- For `time_to_*` outcomes with right-censoring, use the Kaplan-Meier median when it
+  exists and state the completion rate. If the Kaplan-Meier median was not reached,
+  say so and use the restricted mean only with its measured horizon; never present
+  the ordinary arithmetic mean of censored waiting times as the typical duration.
 - For several studies or outcomes, use commas and semicolons inside the same sentence;
   do not add a second sentence and do not omit a major outcome category.
 - When duration, `return_to_event`, and `event_count_to_event` share an end event,
