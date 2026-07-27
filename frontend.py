@@ -280,7 +280,7 @@ st.set_page_config(page_title="PocketQuant Backtester", layout="wide")
 
 def _legal_links() -> None:
     urls = legal_terms.public_legal_urls(billing_service.public_app_url())
-    terms_col, privacy_col, imprint_col = st.columns(3)
+    terms_col, privacy_col, imprint_col, cancel_col = st.columns(4)
     with terms_col:
         st.link_button(
             "Nutzungsbedingungen",
@@ -297,6 +297,12 @@ def _legal_links() -> None:
         st.link_button(
             "Impressum",
             urls["imprint"],
+            use_container_width=True,
+        )
+    with cancel_col:
+        st.link_button(
+            "Verträge hier kündigen",
+            "https://app.link.com/",
             use_container_width=True,
         )
 
@@ -329,19 +335,11 @@ def _render_public_legal_page() -> None:
             mime="text/markdown",
             key="download_terms",
         )
-        cancel_col, withdrawal_col = st.columns(2)
-        with cancel_col:
-            st.link_button(
-                "Verträge hier kündigen",
-                "https://app.link.com/",
-                use_container_width=True,
-            )
-        with withdrawal_col:
-            st.link_button(
-                "Vertrag widerrufen",
-                "https://support.link.com/topics/sold-through-link",
-                use_container_width=True,
-            )
+        st.link_button(
+            "Vertrag widerrufen",
+            "https://support.link.com/topics/sold-through-link",
+            use_container_width=True,
+        )
     elif mode == "privacy":
         st.markdown(legal_terms.privacy_markdown(profile))
     else:
@@ -398,11 +396,16 @@ def _render_billing_portal_button(
     *,
     key_prefix: str,
 ) -> None:
+    st.link_button(
+        "Abo kündigen",
+        "https://app.link.com/",
+        use_container_width=True,
+    )
     customer_id = str(billing_state.get("stripe_customer_id", "")).strip()
     if not customer_id or not billing_service.checkout_available():
         return
     if st.button(
-        "Manage billing",
+        "Zahlung verwalten",
         key=f"{key_prefix}_create_portal",
         use_container_width=True,
     ):
@@ -411,11 +414,11 @@ def _render_billing_portal_button(
                 billing_service.create_customer_portal_session(customer_id)
             )
         except Exception:
-            st.error("The Stripe billing portal is temporarily unavailable.")
+            st.error("Das Stripe-Zahlungsportal ist vorübergehend nicht verfügbar.")
     portal_url = str(st.session_state.get("_billing_portal_url", "")).strip()
     if portal_url:
         st.link_button(
-            "Open Stripe billing portal",
+            "Stripe-Zahlungsportal öffnen",
             portal_url,
             use_container_width=True,
         )
