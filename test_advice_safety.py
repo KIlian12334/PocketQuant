@@ -19,6 +19,9 @@ class AdviceSafetyTests(unittest.TestCase):
             "Wie verhält sich XAUUSD normalerweise nach einem Volatilitätsanstieg?",
             "What usually happens after an RSI cross on gold?",
             "How does AAPL normally behave after an SMA cross?",
+            "How does BTCUSD usually move during strong uptrends?",
+            "What happens during strong uptrends in BTCUSD?",
+            "Wie bewegt sich Gold typischerweise während starker Aufwärtstrends?",
         )
         for request in blocked:
             with self.subTest(request=request):

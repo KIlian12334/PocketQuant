@@ -118,9 +118,13 @@ _DIRECT_ADVICE_PATTERNS = (
 )
 
 _PRESENT_OR_FUTURE_MARKET_PATTERNS = (
-    r"\bwhat\s+(?:usually|normally|typically|generally)?\s*happens?\s+after\b",
-    r"\bhow\s+does\s+.+\s+(?:usually|normally|typically|generally)?\s*"
-    r"(?:behave|perform|move|react)\s+after\b",
+    r"\bwhat\s+(?:usually|normally|typically|generally)?\s*happens?\b",
+    r"\bhow\s+do(?:es)?\s+.+?\s+(?:usually|normally|typically|generally)\s+"
+    r"(?:behave|perform|move|react|trade)\b",
+    r"\bhow\s+do(?:es)?\s+.+?\s+(?:behave|perform|move|react|trade)\s+"
+    r"(?:after|during|before|around|when)\b",
+    r"\bwhat\s+do(?:es)?\s+.+?\s+(?:usually|normally|typically|generally)\s+"
+    r"(?:do|show)\b",
     r"\bwhat(?:'s|\s+is)?\s+(?:going\s+to|gonna|likely\s+to)\s+happen\b",
     r"\bwhat\s+(?:will|would)\s+happen\b",
     r"\bhow\s+(?:will|would)\s+.+\s+(?:behave|perform|move|react)\b",
@@ -130,12 +134,14 @@ _PRESENT_OR_FUTURE_MARKET_PATTERNS = (
     r"\b(?:predict|forecast)\b.{0,60}\b(?:price|market|return|performance|"
     r"direction|move)\b",
     r"\b(?:price|market)\s+(?:prediction|forecast|outlook|target)\b",
-    r"\bwie\s+verhält\s+sich\s+.+\s+(?:normalerweise|typischerweise|"
-    r"üblicherweise|meistens)?\s*nach\b",
-    r"\bwie\s+verhaelt\s+sich\s+.+\s+(?:normalerweise|typischerweise|"
-    r"ueblicherweise|meistens)?\s*nach\b",
+    r"\bwie\s+verhält\s+sich\s+.+?\s+(?:normalerweise|typischerweise|"
+    r"üblicherweise|meistens)\b",
+    r"\bwie\s+verhaelt\s+sich\s+.+?\s+(?:normalerweise|typischerweise|"
+    r"ueblicherweise|meistens)\b",
+    r"\bwie\s+(?:bewegt|entwickelt)\s+sich\s+.+?\s+(?:normalerweise|"
+    r"typischerweise|üblicherweise|ueblicherweise|meistens)\b",
     r"\bwas\s+passiert\s+(?:normalerweise|typischerweise|üblicherweise|"
-    r"ueblicherweise|meistens)?\s*nach\b",
+    r"ueblicherweise|meistens)?\b",
     r"\bwas\s+wird\s+(?:nach|mit)\b",
     r"\bwie\s+wird\s+.+\s+(?:reagieren|laufen|performen|sich verhalten)\b",
     r"\bwohin\s+(?:geht|läuft|laeuft|bewegt\s+sich)\s+.+\b",
