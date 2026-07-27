@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from advice_safety import validate_neutral_request, with_anti_advice_system_policy
+
 
 CAPABILITY_NORMAL = "normal"
 CAPABILITY_ADVANCED = "advanced"
@@ -19,12 +21,17 @@ def request_strategy(
     advanced_features: bool = False,
     *,
     capability_mode: str | None = None,
+    safety_text: str | None = None,
 ) -> dict[str, Any]:
     """Generate one DSL strategy, allowing one correction for invalid DSL.
 
     This function intentionally has no strategy-count argument and no winner
     selection. One user request produces one model interpretation.
     """
+    validate_neutral_request(
+        safety_text if safety_text is not None else prompt_to_send,
+        mode="strategy",
+    )
     request_prompt = prompt_to_send
     strategy_payload = None
     generated_strategy_json = None
@@ -41,6 +48,7 @@ def request_strategy(
         from feature_system_prompt import advanced_system_prompt
 
         selected_system_prompt = advanced_system_prompt(selected_system_prompt)
+    selected_system_prompt = with_anti_advice_system_policy(selected_system_prompt)
 
     for attempt in range(2):
         strategy_payload = backtester.request_strategy_from_llm(

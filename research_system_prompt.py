@@ -1,5 +1,6 @@
 """System prompt for natural-language to standalone Research DSL generation."""
 
+from advice_safety import ANTI_INVESTMENT_ADVICE_SYSTEM_POLICY
 from feature_system_prompt import FEATURE_LANGUAGE_GUIDE
 from research_features import research_feature_catalog_text
 from research_outcomes import outcome_catalog_text
@@ -174,7 +175,7 @@ Outcome input rule:
 - `forward_volatility` requires a price series such as `(1d_GC=F_close)`. It computes
   the forward return series internally. Never pass a `return(...)` feature into it.
 
-Example concept: "What happens to AAPL after NVDA/TSM correlation breaks?"
+Example concept: "Historically, what happened to AAPL after NVDA/TSM correlation broke?"
 Compute causal returns for NVDA and TSM, their rolling correlation, define a break by a
 comparison/cross, anchor an event, then measure AAPL forward return/volatility/drawdown.
 Do not encode any order, position, entry, exit, sizing, or investment recommendation.
@@ -187,3 +188,8 @@ All registered forward outcomes:
 """ + outcome_catalog_text() + """
 
 Return one complete Research DSL JSON object and no prose."""
+
+RESEARCH_SYSTEM_PROMPT = (
+    f"{RESEARCH_SYSTEM_PROMPT.rstrip()}\n\n"
+    f"{ANTI_INVESTMENT_ADVICE_SYSTEM_POLICY}"
+)

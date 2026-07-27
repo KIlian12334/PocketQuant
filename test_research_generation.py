@@ -183,7 +183,7 @@ class ResearchGenerationTests(unittest.TestCase):
         for request in future_requests:
             with self.subTest(request=request):
                 with self.assertRaisesRegex(
-                    ResearchSafetyError, "only measures historical"
+                    ResearchSafetyError, "neutral testing environment"
                 ):
                     validate_historical_research_request(request)
 

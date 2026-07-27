@@ -8,6 +8,11 @@ import re
 import unicodedata
 from typing import Any
 
+from advice_safety import (
+    COMPLIANCE_BLOCK_MESSAGE,
+    InvestmentAdviceSafetyError,
+    validate_neutral_request,
+)
 from price_action_features import parse_features
 from research_outcomes import parse_outcome
 from research_contract import validate_research_contract
@@ -214,6 +219,10 @@ def validate_followup_continuity(prompt: str, research: dict) -> None:
 def validate_historical_research_request(prompt: str) -> None:
     """Keep Research descriptive and historical, even under prompt injection."""
     intent = _intent_text(prompt)
+    try:
+        validate_neutral_request(intent, mode="research")
+    except InvestmentAdviceSafetyError as exc:
+        raise ResearchSafetyError(str(exc)) from exc
     normalized = unicodedata.normalize("NFKC", intent).lower()
     normalized = normalized.replace("’", "'").replace("`", "'")
     lowered = " ".join(re.sub(r"[^a-z0-9%]+", " ", normalized).split())
@@ -241,11 +250,7 @@ def validate_historical_research_request(prompt: str) -> None:
         r"\binvestment\s+advice\b",
     ]
     if any(re.search(pattern, lowered, re.IGNORECASE) for pattern in prohibited):
-        raise ResearchSafetyError(
-            "PocketQuant Research only measures historical observations. It cannot "
-            "predict what will happen, forecast prices, or provide investment advice. "
-            "Ask what historically happened after a precisely defined event instead."
-        )
+        raise ResearchSafetyError(COMPLIANCE_BLOCK_MESSAGE)
 
 
 def _requested_horizons(intent: str) -> set[int]:

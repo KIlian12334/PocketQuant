@@ -2,6 +2,12 @@ import json
 import socket
 import time
 
+from advice_safety import (
+    COMPLIANCE_BLOCK_MESSAGE,
+    InvestmentAdviceSafetyError,
+    validate_neutral_request,
+    with_anti_advice_system_policy,
+)
 from backtester_v5 import (
     OPENAI_RETRY_BACKOFF_SECONDS,
     OPENAI_REQUEST_MAX_RETRIES,
@@ -228,6 +234,17 @@ For edit_mode="none":
 - updated_code must be ""
 """.strip()
 
+DSL_EDITOR_ASSISTANT_SYSTEM_PROMPT = with_anti_advice_system_policy(
+    DSL_EDITOR_ASSISTANT_SYSTEM_PROMPT
+)
+DSL_EDITOR_ASSISTANT_SYSTEM_PROMPT += """
+
+If an unsafe request reaches you despite the deterministic gate, return the normal
+response JSON object with `should_apply:false`, `edit_mode:"none"`, empty
+`replacements`, empty `updated_code`, and the compliance explanation in
+`reply_markdown`. Never modify the strategy for that request.
+"""
+
 
 def _trim_conversation_history(conversation: list[dict]) -> list[dict]:
     cleaned = []
@@ -317,6 +334,27 @@ def request_dsl_editor_assistant(
     advanced_features: bool = False,
     capability_mode: str | None = None,
 ) -> dict:
+    latest_user_message = next(
+        (
+            str(message.get("content", "")).strip()
+            for message in reversed(conversation)
+            if str(message.get("role", "")).strip().lower() == "user"
+            and str(message.get("content", "")).strip()
+        ),
+        "",
+    )
+    try:
+        validate_neutral_request(latest_user_message, mode="dsl")
+    except InvestmentAdviceSafetyError:
+        return {
+            "reply_markdown": COMPLIANCE_BLOCK_MESSAGE,
+            "change_summary": "Request blocked before model processing.",
+            "should_apply": False,
+            "edit_mode": "none",
+            "replacements": [],
+            "updated_code": "",
+        }
+
     api_key = load_openai_api_key()
     if not api_key:
         raise EnvironmentError(
@@ -350,6 +388,7 @@ def request_dsl_editor_assistant(
     elif selected_capability == CAPABILITY_ADVANCED:
         from feature_system_prompt import FEATURE_LANGUAGE_GUIDE
         selected_system_prompt = f"{selected_system_prompt.rstrip()}\n{FEATURE_LANGUAGE_GUIDE}"
+    selected_system_prompt = with_anti_advice_system_policy(selected_system_prompt)
 
     try:
         from openai import OpenAI

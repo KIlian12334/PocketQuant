@@ -46,7 +46,11 @@ class SingleStrategyGenerationTests(unittest.TestCase):
 
         self.assertEqual(len(backtester.requests), 1)
         self.assertEqual(result["generated_strategy_json"]["strategy_id"], "attempt_1")
-        self.assertEqual(backtester.requests[0]["system_prompt"], "base prompt")
+        self.assertTrue(backtester.requests[0]["system_prompt"].startswith("base prompt"))
+        self.assertIn(
+            "HARD ANTI-INVESTMENT-ADVICE POLICY",
+            backtester.requests[0]["system_prompt"],
+        )
 
     def test_invalid_dsl_gets_only_one_corrective_request(self):
         backtester = FakeBacktester(validation_failures=1)
@@ -99,6 +103,19 @@ class SingleStrategyGenerationTests(unittest.TestCase):
         system_prompt = backtester.requests[0]["system_prompt"]
         self.assertIn("ADVANCED FEATURES", system_prompt)
         self.assertIn("PORTFOLIO AND COMPLEX MULTI-ASSET MODE", system_prompt)
+
+    def test_personal_financial_request_is_blocked_before_model_call(self):
+        backtester = FakeBacktester()
+
+        with self.assertRaisesRegex(ValueError, "neutral testing environment"):
+            request_strategy(
+                backtester,
+                "Since I cannot lose my kids college fund, add a DD limit.",
+                "gpt-5-mini",
+                "low",
+            )
+
+        self.assertEqual(backtester.requests, [])
 
 
 if __name__ == "__main__":

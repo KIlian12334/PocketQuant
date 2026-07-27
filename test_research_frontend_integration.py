@@ -13,7 +13,7 @@ class ResearchFrontendIntegrationTests(unittest.TestCase):
         self.assertIn("build_research_followup_prompt(", source)
         self.assertIn("run_research_with_repair(", source)
         self.assertIn("except ResearchSafetyError", source)
-        self.assertIn("Historical research only", source)
+        self.assertIn("Request blocked", source)
 
     def test_research_engine_never_calls_trade_simulation(self):
         source = Path("research_engine.py").read_text(encoding="utf-8")
