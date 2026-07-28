@@ -289,21 +289,6 @@ def create_checkout_session(
     return checkout_url
 
 
-def create_customer_portal_session(customer_id: str) -> str:
-    stripe_module, _ = _require_checkout_configuration()
-    normalized_customer = str(customer_id or "").strip()
-    if not normalized_customer:
-        raise BillingConfigurationError("No Stripe customer is linked to this account.")
-    session = stripe_module.billing_portal.Session.create(
-        customer=normalized_customer,
-        return_url=public_app_url(),
-    )
-    portal_url = str(_object_value(session, "url", "") or "").strip()
-    if not portal_url.startswith("https://billing.stripe.com/"):
-        raise RuntimeError("Stripe did not return a valid billing portal URL.")
-    return portal_url
-
-
 def subscription_state_from_object(
     subscription: Any,
     *,

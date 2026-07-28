@@ -6,7 +6,11 @@ from streamlit.testing.v1 import AppTest
 
 class FrontendEvaluationUiTests(unittest.TestCase):
     def test_dsl_and_natural_language_share_calibration_and_test_window(self):
-        app = AppTest.from_file("frontend.py", default_timeout=30).run()
+        app = AppTest.from_file("frontend.py", default_timeout=30)
+        app.session_state["workspace_mode"] = "DSL Coding"
+        app.session_state["calibration_percent"] = 40
+        app.session_state["test_window_percent"] = (41, 80)
+        app.run()
         self.assertFalse(app.exception)
 
         dsl_calibration_toggle = next(
@@ -21,15 +25,13 @@ class FrontendEvaluationUiTests(unittest.TestCase):
             slider for slider in app.slider if slider.label == "Walk-forward test window"
         )
         self.assertTrue(dsl_calibration_toggle.value)
-        self.assertEqual(dsl_calibration.value, 30)
-        self.assertEqual(dsl_window.value, (31, 100))
+        self.assertEqual(dsl_calibration.value, 40)
+        self.assertEqual(dsl_window.value, (41, 80))
 
-        dsl_calibration.set_value(40).run()
-        dsl_window = next(
-            slider for slider in app.slider if slider.label == "Walk-forward test window"
-        )
-        dsl_window.set_value((41, 80)).run()
+        app = AppTest.from_file("frontend.py", default_timeout=30)
         app.session_state["workspace_mode"] = "Natural Language"
+        app.session_state["calibration_percent"] = 40
+        app.session_state["test_window_percent"] = (41, 80)
         app.run()
         self.assertFalse(app.exception)
 

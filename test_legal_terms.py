@@ -70,7 +70,8 @@ def test_terms_page_renders_before_the_access_gate(monkeypatch):
 
 def test_subscriber_sidebar_has_an_explicit_cancellation_action():
     source = Path("frontend.py").read_text(encoding="utf-8")
-    assert '"Abo kündigen"' in source
-    assert '"Verträge hier kündigen"' in source
+    assert '"Abo bei Link verwalten oder kündigen"' in source
+    assert '"Verträge bei Link verwalten oder kündigen"' in source
     assert '"Vertrag widerrufen"' in source
-    assert '"https://app.link.com/"' in source
+    assert 'MANAGED_SUBSCRIPTION_URL = "https://app.link.com/"' in source
+    assert "create_customer_portal_session" not in source

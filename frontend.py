@@ -65,7 +65,7 @@ ACCESS_GATE_ENABLED = (
     ).strip().lower()
     in {"1", "true", "yes", "on"}
 )
-DEFAULT_BETA_ACCESS_CODE = "betatest731"
+MANAGED_SUBSCRIPTION_URL = "https://app.link.com/"
 AI_ICON_PATH = Path(__file__).resolve().parent / "assets" / "ai-icon.png"
 USER_ICON_PATH = Path(__file__).resolve().parent / "assets" / "user-icon.png"
 CODE_ICON_PATH = Path(__file__).resolve().parent / "assets" / "code-icon.png"
@@ -304,8 +304,8 @@ def _legal_links() -> None:
         )
     with cancel_col:
         st.link_button(
-            "Verträge hier kündigen",
-            "https://app.link.com/",
+            "Verträge bei Link verwalten oder kündigen",
+            MANAGED_SUBSCRIPTION_URL,
             use_container_width=True,
         )
 
@@ -394,44 +394,23 @@ def _can_access_live_terminal() -> bool:
     return billing_service.can_access_live_terminal(_current_access_tier())
 
 
-def _render_billing_portal_button(
-    billing_state: dict,
-    *,
-    key_prefix: str,
-) -> None:
+def _render_subscription_management() -> None:
     st.link_button(
-        "Abo kündigen",
-        "https://app.link.com/",
+        "Abo bei Link verwalten oder kündigen",
+        MANAGED_SUBSCRIPTION_URL,
         use_container_width=True,
     )
-    customer_id = str(billing_state.get("stripe_customer_id", "")).strip()
-    if not customer_id or not billing_service.checkout_available():
-        return
-    if st.button(
-        "Zahlung verwalten",
-        key=f"{key_prefix}_create_portal",
-        use_container_width=True,
-    ):
-        try:
-            st.session_state._billing_portal_url = (
-                billing_service.create_customer_portal_session(customer_id)
-            )
-        except Exception:
-            st.error("Das Stripe-Zahlungsportal ist vorübergehend nicht verfügbar.")
-    portal_url = str(st.session_state.get("_billing_portal_url", "")).strip()
-    if portal_url:
-        st.link_button(
-            "Stripe-Zahlungsportal öffnen",
-            portal_url,
-            use_container_width=True,
-        )
+    st.caption(
+        "PocketQuant nutzt Stripe Managed Payments. Abonnements, "
+        "Zahlungsmethoden und Kündigungen werden sicher über Link verwaltet."
+    )
 
 
 def render_access_gate():
     if not ACCESS_GATE_ENABLED:
         return
 
-    expected_code = os.getenv("POCKETQUANT_ACCESS_CODE", DEFAULT_BETA_ACCESS_CODE)
+    expected_code = str(os.getenv("POCKETQUANT_ACCESS_CODE", "")).strip()
     authenticated = bool(st.session_state.get("auth_uid"))
     billing_return = str(st.query_params.get("billing", "")).strip().lower()
     access_tier = (
@@ -562,7 +541,7 @@ def render_access_gate():
                 "This subscription needs attention. Use the Stripe billing portal; "
                 "a second subscription will not be created."
             )
-            _render_billing_portal_button(billing_state, key_prefix="gate")
+            _render_subscription_management()
         elif st.button(
             (
                 "Test subscription · €6.99/month"
@@ -629,7 +608,6 @@ def _sign_out_current_user() -> None:
         "_billing_state_loaded_at",
         "_billing_error",
         "_billing_checkout_url",
-        "_billing_portal_url",
         "_cloud_workspace_loaded",
         "_cloud_last_saved_fingerprint",
         "_cloud_last_saved_at",
@@ -5955,10 +5933,7 @@ with st.sidebar:
             st.caption("Plan: **PocketQuant €6.99/month**")
             st.caption("Market data: **CoinAPI crypto only**")
             st.caption("Live Terminal: **not included**")
-            _render_billing_portal_button(
-                _current_billing_state(),
-                key_prefix="sidebar",
-            )
+            _render_subscription_management()
         elif access_tier == billing_service.ACCESS_BETA:
             st.caption("Plan: **Beta access**")
             st.caption("Market data: **Yahoo Finance available**")

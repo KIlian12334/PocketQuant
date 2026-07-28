@@ -124,6 +124,12 @@ def test_ingest_has_a_hard_row_budget():
     assert "max_rows - total" in source
 
 
+def test_ingest_has_a_hard_request_budget():
+    source = __import__("inspect").getsource(coinapi_ingest.ingest)
+    assert "request_count >= max_requests" in source
+    assert "request_count += 1" in source
+
+
 def test_research_does_not_spend_repair_call_on_market_data_entitlement():
     repair_calls = []
 
