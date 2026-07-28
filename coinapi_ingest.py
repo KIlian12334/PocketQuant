@@ -279,8 +279,9 @@ def ingest(
             )
         cursor = next_cursor
         print(f"Stored through {_iso(last)} ({total:,} rows processed).")
-        if len(page) < PAGE_LIMIT:
-            break
+        # CoinAPI can return fewer than ``limit`` rows when a venue has empty
+        # minutes, even though later history still exists. Only an actually
+        # empty next page proves that the requested range is exhausted.
         time.sleep(0.12)
     return total
 

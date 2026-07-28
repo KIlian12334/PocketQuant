@@ -71,6 +71,12 @@ def test_coinapi_request_timestamps_never_include_fractional_seconds():
     assert coinapi_ingest._iso(timestamp) == "2026-07-28T12:53:21Z"
 
 
+def test_ingest_source_does_not_treat_short_nonempty_page_as_end():
+    source = __import__("inspect").getsource(coinapi_ingest.ingest)
+    assert "len(page) < PAGE_LIMIT" not in source
+    assert "if not page:" in source
+
+
 def test_research_does_not_spend_repair_call_on_market_data_entitlement():
     repair_calls = []
 
