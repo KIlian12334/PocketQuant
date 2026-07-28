@@ -1,4 +1,6 @@
 rawdata/ethusdc.csv
+__pycache__/
+*.py[cod]
 settings.json
 .env
 .env.*
