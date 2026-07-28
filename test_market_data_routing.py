@@ -57,6 +57,9 @@ def test_btc_aliases_map_to_one_coinapi_symbol():
     for asset in ("BTC-USD", "btcusd", "BTC/USD", "XBT-USD"):
         _, symbol_id = coinapi_market_data.normalize_crypto_asset(asset)
         assert symbol_id == "COINBASE_SPOT_BTC_USD"
+    for asset in ("ETH-USD", "ethusd", "ETH/USD"):
+        _, symbol_id = coinapi_market_data.normalize_crypto_asset(asset)
+        assert symbol_id == "COINBASE_SPOT_ETH_USD"
 
 
 def test_timeframe_buckets_are_derived_from_minute_timestamps():
@@ -75,6 +78,12 @@ def test_ingest_source_does_not_treat_short_nonempty_page_as_end():
     source = __import__("inspect").getsource(coinapi_ingest.ingest)
     assert "len(page) < PAGE_LIMIT" not in source
     assert "if not page:" in source
+
+
+def test_ingest_has_a_hard_row_budget():
+    source = __import__("inspect").getsource(coinapi_ingest.ingest)
+    assert "total >= max_rows" in source
+    assert "max_rows - total" in source
 
 
 def test_research_does_not_spend_repair_call_on_market_data_entitlement():

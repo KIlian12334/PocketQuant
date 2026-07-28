@@ -32,6 +32,9 @@ CRYPTO_ASSETS = {
     "BTC/USD": "COINBASE_SPOT_BTC_USD",
     "XBT-USD": "COINBASE_SPOT_BTC_USD",
     "XBTUSD": "COINBASE_SPOT_BTC_USD",
+    "ETH-USD": "COINBASE_SPOT_ETH_USD",
+    "ETHUSD": "COINBASE_SPOT_ETH_USD",
+    "ETH/USD": "COINBASE_SPOT_ETH_USD",
 }
 
 # Keep high-frequency result sizes bounded while preserving progressively longer
@@ -99,7 +102,7 @@ def normalize_crypto_asset(asset: str) -> tuple[str, str]:
         raise CoinAPIMarketDataError(
             f"Asset {asset!r} is unavailable on the subscription market-data plan. "
             "Subscription accounts are restricted to the crypto assets stored by "
-            "PocketQuant; BTC-USD is currently available."
+            "PocketQuant; BTC-USD and ETH-USD are currently available."
         )
     return normalized, symbol_id
 

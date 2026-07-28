@@ -249,6 +249,7 @@ def ingest(
     start: str = DEFAULT_START,
     end: str | None = None,
     resume: bool = True,
+    max_rows: int | None = None,
     client=None,
 ) -> int:
     bigquery = _bigquery_module()
@@ -267,7 +268,18 @@ def ingest(
     session = requests.Session()
 
     while cursor < stop:
-        page = fetch_page(symbol_id, cursor, stop, session=session)
+        if max_rows is not None and total >= max_rows:
+            break
+        page_limit = PAGE_LIMIT
+        if max_rows is not None:
+            page_limit = min(PAGE_LIMIT, max_rows - total)
+        page = fetch_page(
+            symbol_id,
+            cursor,
+            stop,
+            session=session,
+            limit=page_limit,
+        )
         if not page:
             break
         total += _load_page(client, symbol_id, page)
@@ -292,6 +304,11 @@ def main() -> None:
     parser.add_argument("--start", default=DEFAULT_START)
     parser.add_argument("--end")
     parser.add_argument("--no-resume", action="store_true")
+    parser.add_argument(
+        "--max-rows",
+        type=int,
+        help="Hard cap on rows processed in this execution.",
+    )
     parser.add_argument("--setup-only", action="store_true")
     args = parser.parse_args()
     if args.setup_only:
@@ -303,6 +320,7 @@ def main() -> None:
         start=args.start,
         end=args.end,
         resume=not args.no_resume,
+        max_rows=args.max_rows,
     )
     print(f"CoinAPI ingestion complete: {count:,} rows processed.")
 
