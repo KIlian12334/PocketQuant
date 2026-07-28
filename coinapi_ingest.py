@@ -83,7 +83,10 @@ def _parse_timestamp(value: str) -> datetime:
 
 
 def _iso(value: datetime) -> str:
-    return value.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+    # CoinAPI's OHLCV history endpoint rejects otherwise valid ISO-8601 values
+    # when they include fractional seconds. Normalize every request boundary to
+    # its documented whole-second UTC form.
+    return value.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def _coinapi_key() -> str:

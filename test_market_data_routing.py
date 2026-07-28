@@ -1,8 +1,10 @@
 from types import SimpleNamespace
+from datetime import datetime, timezone
 
 import pytest
 
 import billing_service
+import coinapi_ingest
 import coinapi_market_data
 import market_data_router
 from research_workflow import run_research_with_repair
@@ -62,6 +64,11 @@ def test_timeframe_buckets_are_derived_from_minute_timestamps():
     assert "14400" in coinapi_market_data._bucket_expression("4h")
     assert "WEEK(MONDAY)" in coinapi_market_data._bucket_expression("1w")
     assert "MONTH" in coinapi_market_data._bucket_expression("1mo")
+
+
+def test_coinapi_request_timestamps_never_include_fractional_seconds():
+    timestamp = datetime(2026, 7, 28, 12, 53, 21, 123456, tzinfo=timezone.utc)
+    assert coinapi_ingest._iso(timestamp) == "2026-07-28T12:53:21Z"
 
 
 def test_research_does_not_spend_repair_call_on_market_data_entitlement():
