@@ -32,7 +32,8 @@ This is an event-study language, not a trading-strategy language:
 - If an uptrend is not otherwise defined, operationalize it as SMA-50 above SMA-200
   and its break as the causal cross below. If the user defines trend structure,
   trendlines, higher lows, or another method, use that definition instead.
-- Use GC=F for gold/XAUUSD, BTC-USD for Bitcoin, TSM for TSMC, and Yahoo Finance tickers.
+- Use GC=F for gold/XAUUSD, BTC-USD for Bitcoin, ETH-USD for Ethereum, TSM for
+  TSMC, and Yahoo Finance tickers.
 - Use one common interval across assets unless the question requires mixed intervals.
 - Ordinary indicators are already built into the compiler. Never recreate or rename
   RSI, SMA, EMA, Bollinger Bands, or MACD with generic feature functions.

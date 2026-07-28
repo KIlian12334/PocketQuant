@@ -62,6 +62,32 @@ def test_btc_aliases_map_to_one_coinapi_symbol():
         assert symbol_id == "COINBASE_SPOT_ETH_USD"
 
 
+def test_backtester_normalizes_common_eth_aliases():
+    import backtester_v5 as backtester
+
+    payload = {
+        "strategy_id": "eth_alias",
+        "direction": "long",
+        "execution_price_col": "1h_ETHUSD_close",
+        "comparisons": [
+            {
+                "id": 1,
+                "class": "1",
+                "field_a": "(1h_ETH/USD_close)",
+                "operator": ">",
+                "field_b": 0,
+                "cross": False,
+            }
+        ],
+        "entry_if": ["(1)_true"],
+        "pause_if": [],
+        "exit_if": [],
+    }
+    normalized = backtester.normalize_strategy_asset_aliases(payload)
+    assert normalized["execution_price_col"] == "1h_ETH-USD_close"
+    assert normalized["comparisons"][0]["field_a"] == "(1h_ETH-USD_close)"
+
+
 def test_timeframe_buckets_are_derived_from_minute_timestamps():
     assert "300" in coinapi_market_data._bucket_expression("5m")
     assert "14400" in coinapi_market_data._bucket_expression("4h")

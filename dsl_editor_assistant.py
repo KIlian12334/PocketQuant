@@ -85,7 +85,8 @@ CLASS RULES
 
 SUPPORTED DATA FIELDS
 Assets are yfinance tickers in backtests, and intervals are part of the column name.
-Examples: (15m_GC=F_close), (1d_AAPL_close), (1h_BTC-USD_close).
+Examples: (15m_GC=F_close), (1d_AAPL_close), (1h_BTC-USD_close),
+(1h_ETH-USD_close).
 
 Base OHLCV:
 - open
