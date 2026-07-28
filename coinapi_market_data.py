@@ -200,6 +200,7 @@ def aggregation_sql(request: MarketRequest) -> tuple[str, list[Any]]:
         )
         SELECT
           bar_start,
+          MIN(time_period_start) AS first_source_start,
           ARRAY_AGG(price_open IGNORE NULLS ORDER BY time_period_start ASC LIMIT 1)
             [SAFE_OFFSET(0)] AS price_open,
           MAX(price_high) AS price_high,
@@ -261,6 +262,7 @@ def _query_request(request: MarketRequest, client=None) -> pd.DataFrame:
         [
             {
                 "bar_start": row["bar_start"],
+                "first_source_start": row["first_source_start"],
                 "open": row["price_open"],
                 "high": row["price_high"],
                 "low": row["price_low"],
@@ -271,10 +273,30 @@ def _query_request(request: MarketRequest, client=None) -> pd.DataFrame:
         ]
     )
     frame["bar_start"] = pd.to_datetime(frame["bar_start"], utc=True)
+    frame["first_source_start"] = pd.to_datetime(
+        frame["first_source_start"],
+        utc=True,
+    )
     frame = frame.drop_duplicates(subset=["bar_start"], keep="last")
     frame = frame.set_index("bar_start").sort_index()
+    if (
+        request.interval != "1m"
+        and not frame.empty
+        and frame.iloc[0]["first_source_start"] > frame.index[0]
+    ):
+        # A finite minute archive can begin in the middle of a larger bucket.
+        # That first partial aggregate is not a valid historical candle.
+        frame = frame.iloc[1:]
+    frame = frame.drop(columns=["first_source_start"])
     frame.index = frame.index + _bar_duration_offset(request.interval)
     frame.index = frame.index.tz_convert(None)
+    completed_at = pd.Timestamp.now(tz="UTC").tz_localize(None)
+    frame = frame.loc[frame.index <= completed_at]
+    if frame.empty:
+        raise CoinAPIMarketDataError(
+            f"No completed CoinAPI candles are available for "
+            f"{request.dsl_asset} / {request.interval}."
+        )
 
     prefix = f"{request.interval}_{request.dsl_asset}"
     frame = frame.rename(

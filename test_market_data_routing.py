@@ -69,6 +69,18 @@ def test_timeframe_buckets_are_derived_from_minute_timestamps():
     assert "MONTH" in coinapi_market_data._bucket_expression("1mo")
 
 
+def test_aggregation_tracks_first_source_minute_for_partial_bucket_filtering():
+    source = __import__("inspect").getsource(
+        coinapi_market_data.aggregation_sql
+    )
+    query_source = __import__("inspect").getsource(
+        coinapi_market_data._query_request
+    )
+    assert "MIN(time_period_start) AS first_source_start" in source
+    assert "frame.index <= completed_at" in query_source
+    assert "first_source_start" in query_source
+
+
 def test_coinapi_request_timestamps_never_include_fractional_seconds():
     timestamp = datetime(2026, 7, 28, 12, 53, 21, 123456, tzinfo=timezone.utc)
     assert coinapi_ingest._iso(timestamp) == "2026-07-28T12:53:21Z"
