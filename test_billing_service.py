@@ -90,6 +90,46 @@ def test_live_mode_requirement_hides_sandbox_checkout(monkeypatch):
     assert billing_service.checkout_available() is True
 
 
+def test_test_mode_requirement_rejects_live_configuration(monkeypatch):
+    configure_billing(monkeypatch)
+    monkeypatch.setenv("STRIPE_REQUIRE_TEST_MODE", "true")
+
+    assert billing_service.checkout_available() is True
+
+    monkeypatch.setenv("STRIPE_SECRET_KEY", "sk_live_example")
+    assert billing_service.checkout_available() is False
+
+
+def test_staging_billing_namespace_isolated_from_live(monkeypatch):
+    monkeypatch.delenv("POCKETQUANT_BILLING_NAMESPACE", raising=False)
+    assert billing_service.billing_document_name() == "subscription"
+    assert (
+        billing_service.webhook_event_collection_name()
+        == "pocketquant_stripe_webhook_events"
+    )
+
+    monkeypatch.setenv("POCKETQUANT_BILLING_NAMESPACE", "Stripe Staging")
+    assert billing_service.billing_document_name() == "subscription_stripe_staging"
+    assert (
+        billing_service.webhook_event_collection_name()
+        == "pocketquant_stripe_webhook_events_stripe_staging"
+    )
+
+
+def test_staging_rejects_live_subscription_state(monkeypatch):
+    configure_billing(monkeypatch)
+    monkeypatch.setenv("STRIPE_REQUIRE_TEST_MODE", "true")
+    live_state = {
+        "status": "active",
+        "stripe_price_id": "price_monthly_699",
+        "livemode": True,
+    }
+    test_state = dict(live_state, livemode=False)
+
+    assert billing_service.paid_subscription_is_active(live_state) is False
+    assert billing_service.paid_subscription_is_active(test_state) is True
+
+
 def test_checkout_is_exact_subscription_and_carries_firebase_identity(monkeypatch):
     configure_billing(monkeypatch)
     monkeypatch.setattr(billing_service, "_stripe_module", lambda: FakeStripe)

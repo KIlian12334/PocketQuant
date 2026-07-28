@@ -508,6 +508,12 @@ def render_access_gate():
 
     st.divider()
     st.markdown("### PocketQuant · €6.99/month")
+    if billing_service.stripe_test_mode_required():
+        st.info(
+            "Stripe-Testmodus: Es wird kein echtes Geld abgebucht. "
+            "Verwende eine Stripe-Testkarte, um den vollständigen "
+            "Subscription-Ablauf zu prüfen."
+        )
     st.caption(
         "Includes Natural Language, DSL Coding, Research, Education, cloud-saved "
         "projects and crypto backtesting with CoinAPI market data. Yahoo Finance, "
@@ -558,7 +564,11 @@ def render_access_gate():
             )
             _render_billing_portal_button(billing_state, key_prefix="gate")
         elif st.button(
-            "Subscribe for €6.99/month",
+            (
+                "Test subscription · €6.99/month"
+                if billing_service.stripe_test_mode_required()
+                else "Subscribe for €6.99/month"
+            ),
             type="primary",
             key="create_stripe_checkout",
             use_container_width=True,

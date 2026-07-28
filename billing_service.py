@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 import os
+import re
 import secrets
 import string
 from typing import Any
@@ -41,6 +42,37 @@ def _env_bool(name: str, default: bool = False) -> bool:
     return value.strip().lower() in {"1", "true", "yes", "on"}
 
 
+def billing_namespace() -> str:
+    """Return a Firestore-safe billing namespace for isolated environments."""
+
+    raw = str(os.getenv("POCKETQUANT_BILLING_NAMESPACE", "")).strip().lower()
+    return re.sub(r"[^a-z0-9_-]+", "_", raw).strip("_")
+
+
+def billing_document_name() -> str:
+    namespace = billing_namespace()
+    return BILLING_DOCUMENT if not namespace else f"{BILLING_DOCUMENT}_{namespace}"
+
+
+def webhook_event_collection_name() -> str:
+    namespace = billing_namespace()
+    if not namespace:
+        return WEBHOOK_EVENT_COLLECTION
+    return f"{WEBHOOK_EVENT_COLLECTION}_{namespace}"
+
+
+def stripe_test_mode_required() -> bool:
+    return _env_bool("STRIPE_REQUIRE_TEST_MODE")
+
+
+def _configured_mode_is_valid(*, livemode: bool) -> bool:
+    if _env_bool("STRIPE_REQUIRE_LIVE_MODE") and not livemode:
+        return False
+    if stripe_test_mode_required() and livemode:
+        return False
+    return True
+
+
 def stripe_secret_key() -> str:
     return str(os.getenv("STRIPE_SECRET_KEY", "")).strip()
 
@@ -68,8 +100,8 @@ def stripe_key_is_live() -> bool:
 
 def checkout_available() -> bool:
     configured = bool(stripe_secret_key() and stripe_price_id() and public_app_url())
-    if configured and _env_bool("STRIPE_REQUIRE_LIVE_MODE"):
-        return stripe_key_is_live()
+    if configured and not _configured_mode_is_valid(livemode=stripe_key_is_live()):
+        return False
     return configured
 
 
@@ -77,8 +109,8 @@ def webhook_available() -> bool:
     configured = bool(
         stripe_secret_key() and stripe_price_id() and stripe_webhook_secret()
     )
-    if configured and _env_bool("STRIPE_REQUIRE_LIVE_MODE"):
-        return stripe_key_is_live()
+    if configured and not _configured_mode_is_valid(livemode=stripe_key_is_live()):
+        return False
     return configured
 
 
@@ -88,7 +120,7 @@ def _billing_reference(uid: str, client=None):
     profile_ref = client.collection(cloud_persistence.PROFILE_COLLECTION).document(
         profile_id
     )
-    return profile_ref.collection("billing").document(BILLING_DOCUMENT)
+    return profile_ref.collection("billing").document(billing_document_name())
 
 
 def load_billing_state(uid: str, client=None) -> dict[str, Any]:
@@ -106,7 +138,7 @@ def paid_subscription_is_active(state: Any) -> bool:
     expected_price = stripe_price_id()
     if not expected_price or str(state.get("stripe_price_id", "")) != expected_price:
         return False
-    if _env_bool("STRIPE_REQUIRE_LIVE_MODE") and not bool(state.get("livemode")):
+    if not _configured_mode_is_valid(livemode=bool(state.get("livemode"))):
         return False
     return True
 
@@ -172,11 +204,11 @@ def validate_configured_price(stripe_module=None) -> Any:
         raise BillingConfigurationError("The Stripe Price must recur monthly.")
     if not bool(_object_value(price, "active", False)):
         raise BillingConfigurationError("The configured Stripe Price is inactive.")
-    if _env_bool("STRIPE_REQUIRE_LIVE_MODE") and not bool(
-        _object_value(price, "livemode", False)
-    ):
+    price_is_live = bool(_object_value(price, "livemode", False))
+    if not _configured_mode_is_valid(livemode=price_is_live):
+        required_mode = "test" if stripe_test_mode_required() else "live"
         raise BillingConfigurationError(
-            "The configured Stripe Price is not a live-mode Price."
+            f"The configured Stripe Price is not a {required_mode}-mode Price."
         )
     return price
 
@@ -325,7 +357,9 @@ def persist_subscription_state(
     from google.cloud import firestore
 
     client = client or cloud_persistence._firestore_client()
-    event_ref = client.collection(WEBHOOK_EVENT_COLLECTION).document(str(event_id))
+    event_ref = client.collection(webhook_event_collection_name()).document(
+        str(event_id)
+    )
     billing_ref = _billing_reference(uid, client=client)
     transaction = client.transaction()
 
