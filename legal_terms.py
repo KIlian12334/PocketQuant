@@ -83,8 +83,10 @@ def precontract_markdown(profile: dict[str, str]) -> str:
 {_provider_block(profile)}
 
 Das Abonnement umfasst Natural Language, DSL Coding, Research, Education,
-Cloud-Speicherung und historische Backtests. **Live Terminal, Live Deployment,
-Anlageberatung, Handelsausführung und eine Erfolgsgarantie sind nicht enthalten.**
+Cloud-Speicherung und historische Backtests mit den jeweils im Produkt
+ausgewiesenen Krypto-Marktdaten. **Yahoo-Finance-Daten, Live Terminal,
+Live Deployment, Anlageberatung, Handelsausführung und eine Erfolgsgarantie
+sind nicht enthalten.**
 
 **Preis und Laufzeit**
 
@@ -146,6 +148,10 @@ können. Im Abonnement enthalten sind:
 - Research,
 - Education sowie
 - Cloud-Speicherung unterstützter Chats und Projekte.
+
+Für Abonnementkonten ist der Marktdatenzugriff auf die im Produkt ausgewiesenen
+Krypto-Assets über CoinAPI beschränkt. Yahoo-Finance-Daten sind nicht Teil des
+Abonnements.
 
 Das Abonnement umfasst ausdrücklich **kein Live Terminal, keine
 Live-Handelsausführung, keine Broker-Anbindung und kein Live Deployment**.

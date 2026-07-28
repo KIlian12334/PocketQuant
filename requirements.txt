@@ -9,6 +9,7 @@ openai
 requests
 websockets
 google-cloud-firestore
+google-cloud-bigquery
 google-auth
 protobuf>=6.33.5,<7
 stripe==15.3.0

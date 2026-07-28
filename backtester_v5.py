@@ -2198,7 +2198,7 @@ import numpy as np
 import pandas as pd
 
 # ============================================================
-def build_backtest_inputs(strategy_payload):
+def build_backtest_inputs(strategy_payload, *, market_data_fetcher=None):
     strategy = validate_strategy_contract(strategy_payload)
     results_df = strategy_to_results_df(strategy)
     expressions = collect_strategy_expression_strings(results_df, strategy)
@@ -2211,7 +2211,8 @@ def build_backtest_inputs(strategy_payload):
     print(extracted_contents)
     print(indicators_for_calculation)
 
-    all_data_df = fetch_market_data(unique_interval_asset_combinations)
+    fetcher = market_data_fetcher or fetch_market_data
+    all_data_df = fetcher(unique_interval_asset_combinations)
     all_data_df = calc_kalman_price(all_data_df)
     all_data_df = calculate_indicators(all_data_df, indicators_for_calculation)
     all_data_df = calculate_indicators_without_lookback(all_data_df, indicators_without_lookback)

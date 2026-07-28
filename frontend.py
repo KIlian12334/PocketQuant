@@ -25,6 +25,7 @@ import billing_service
 import cloud_persistence
 import dsl_editor_assistant
 import legal_terms
+import market_data_router
 from backtest_evaluation import (
     DEFAULT_CALIBRATION_PERCENT,
     DEFAULT_TEST_WINDOW,
@@ -47,6 +48,7 @@ from strategy_generation import (
     request_strategy,
 )
 from research_chat_context import build_research_followup_prompt
+from research_engine import run_research
 from research_explanation import narration_markdown, request_research_explanation
 from research_generation import ResearchSafetyError, request_research
 from research_workflow import run_research_with_repair
@@ -87,7 +89,7 @@ STRATEGY_TEMPLATES = {
             {
                 "id": 1,
                 "class": "1",
-                "field_a": "(15m_GC=F_rsi-14)",
+                "field_a": "(15m_BTC-USD_rsi-14)",
                 "operator": "<=",
                 "field_b": 30,
                 "cross": False,
@@ -95,7 +97,7 @@ STRATEGY_TEMPLATES = {
             {
                 "id": 2,
                 "class": "2",
-                "field_a": "(15m_GC=F_rsi-14)",
+                "field_a": "(15m_BTC-USD_rsi-14)",
                 "operator": ">",
                 "field_b": 30,
                 "cross": True,
@@ -112,9 +114,9 @@ STRATEGY_TEMPLATES = {
             {
                 "id": 1,
                 "class": "1",
-                "field_a": "(15m_GC=F_ema-9)",
+                "field_a": "(15m_BTC-USD_ema-9)",
                 "operator": ">",
-                "field_b": "(15m_GC=F_ema-21)",
+                "field_b": "(15m_BTC-USD_ema-21)",
                 "cross": True,
             }
         ],
@@ -129,15 +131,15 @@ STRATEGY_TEMPLATES = {
             {
                 "id": 1,
                 "class": "1",
-                "field_a": "(15m_GC=F_close)",
+                "field_a": "(15m_BTC-USD_close)",
                 "operator": ">",
-                "field_b": "(15m_GC=F_sma-50)",
+                "field_b": "(15m_BTC-USD_sma-50)",
                 "cross": False,
             },
             {
                 "id": 2,
                 "class": "2",
-                "field_a": "(15m_GC=F_rsi-14)",
+                "field_a": "(15m_BTC-USD_rsi-14)",
                 "operator": ">=",
                 "field_b": 55,
                 "cross": False,
@@ -154,9 +156,9 @@ STRATEGY_TEMPLATES = {
             {
                 "id": 1,
                 "class": "1",
-                "field_a": "(15m_GC=F_ema-9)",
+                "field_a": "(15m_BTC-USD_ema-9)",
                 "operator": ">",
-                "field_b": "(15m_GC=F_ema-21)",
+                "field_b": "(15m_BTC-USD_ema-21)",
                 "cross": True,
             }
         ],
@@ -167,7 +169,7 @@ STRATEGY_TEMPLATES = {
             "buy_if_all": [
                 "rt_setup_active == true",
                 "rt_bars_since_setup_entry <= 24",
-                "(15m_GC=F_close) <= rt_avg_entry_price - 5",
+                "(15m_BTC-USD_close) <= rt_avg_entry_price - 5",
             ],
             "buy_if_any": [],
             "exit_if_all": [],
@@ -181,7 +183,7 @@ STRATEGY_TEMPLATES = {
             {
                 "id": 1,
                 "class": "1",
-                "field_a": "(15m_GC=F_rsi-14)",
+                "field_a": "(15m_BTC-USD_rsi-14)",
                 "operator": "<=",
                 "field_b": 30,
                 "cross": False,
@@ -189,7 +191,7 @@ STRATEGY_TEMPLATES = {
             {
                 "id": 2,
                 "class": "2",
-                "field_a": "(15m_GC=F_rsi-14)",
+                "field_a": "(15m_BTC-USD_rsi-14)",
                 "operator": ">",
                 "field_b": 30,
                 "cross": True,
@@ -508,8 +510,9 @@ def render_access_gate():
     st.markdown("### PocketQuant · €6.99/month")
     st.caption(
         "Includes Natural Language, DSL Coding, Research, Education, cloud-saved "
-        "projects and backtesting. The Live Terminal and live deployment are not "
-        "included and remain technically blocked for subscription accounts."
+        "projects and crypto backtesting with CoinAPI market data. Yahoo Finance, "
+        "the Live Terminal and live deployment are not included and remain "
+        "technically blocked for subscription accounts."
     )
     legal_profile = legal_terms.load_legal_profile()
     legal_ready = legal_terms.legal_profile_is_complete(legal_profile)
@@ -2472,11 +2475,16 @@ def run_strategy_backtest(
     backtester,
     strategy_payload,
     evaluation_config: dict | None = None,
+    *,
+    market_data_fetcher=None,
 ) -> dict:
     """Compile the full fetched history once, then simulate one selected window."""
     logs_buffer = io.StringIO()
     with contextlib.redirect_stdout(logs_buffer):
-        strategy, results_df, all_data_df = backtester.build_backtest_inputs(strategy_payload)
+        strategy, results_df, all_data_df = backtester.build_backtest_inputs(
+            strategy_payload,
+            market_data_fetcher=market_data_fetcher,
+        )
 
     requested_config = evaluation_config or {}
     requested_test_window = requested_config.get(
@@ -4300,12 +4308,20 @@ def _process_pending_research() -> None:
             st.session_state.selected_reasoning_effort,
         )
         status.write("Finding causal events and collecting forward observations.")
+        market_data_fetcher = market_data_router.market_data_fetcher_for_access_tier(
+            backtester,
+            _current_access_tier(),
+        )
         result, generated, was_repaired = run_research_with_repair(
             backtester,
             generated,
             prompt,
             st.session_state.selected_llm_model,
             st.session_state.selected_reasoning_effort,
+            runner=lambda payload: run_research(
+                payload,
+                fetcher=market_data_fetcher,
+            ),
         )
         if was_repaired:
             status.write("Repaired one invalid DSL detail automatically and reran the study.")
@@ -4332,6 +4348,12 @@ def _process_pending_research() -> None:
             f"**Request blocked**\n\n{exc}",
         )
         status.update(label="Question blocked", state="error", expanded=False)
+    except market_data_router.MarketDataAccessError as exc:
+        append_research_message(
+            "assistant",
+            f"**Market data unavailable**\n\n{exc}",
+        )
+        status.update(label="Market data unavailable", state="error", expanded=False)
     except Exception as exc:
         failure_details = {}
         if isinstance(generated, dict) and isinstance(generated.get("research_dsl"), dict):
@@ -5921,6 +5943,7 @@ with st.sidebar:
         access_tier = _current_access_tier()
         if access_tier == billing_service.ACCESS_SUBSCRIBER:
             st.caption("Plan: **PocketQuant €6.99/month**")
+            st.caption("Market data: **CoinAPI crypto only**")
             st.caption("Live Terminal: **not included**")
             _render_billing_portal_button(
                 _current_billing_state(),
@@ -5928,6 +5951,7 @@ with st.sidebar:
             )
         elif access_tier == billing_service.ACCESS_BETA:
             st.caption("Plan: **Beta access**")
+            st.caption("Market data: **Yahoo Finance available**")
 
         if st.button("Sign out", key="sidebar_sign_out", use_container_width=True):
             _autosave_cloud_workspace()
@@ -6266,6 +6290,12 @@ if action is not None:
             backtester,
             strategy_payload,
             evaluation_config=evaluation_config,
+            market_data_fetcher=(
+                market_data_router.market_data_fetcher_for_access_tier(
+                    backtester,
+                    _current_access_tier(),
+                )
+            ),
         )
 
         status.update(label="Backtest completed.", state="complete")

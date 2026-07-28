@@ -6,6 +6,7 @@ from typing import Callable
 
 from research_engine import run_research
 from research_generation import request_research_repair
+from market_data_router import MarketDataAccessError
 
 
 def run_research_with_repair(
@@ -20,6 +21,10 @@ def run_research_with_repair(
     """Run once, repair the DSL once on execution failure, then run once more."""
     try:
         return runner(generated["research_dsl"]), generated, False
+    except MarketDataAccessError:
+        # Entitlement or data-availability failures are deterministic and must
+        # never consume a second model call attempting to rewrite valid DSL.
+        raise
     except Exception as first_error:
         repaired = request_research_repair(
             backtester,
