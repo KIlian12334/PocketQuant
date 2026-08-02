@@ -25,6 +25,7 @@ import billing_service
 import cloud_persistence
 import dsl_editor_assistant
 import legal_terms
+import landing_page
 import market_data_router
 from backtest_evaluation import (
     DEFAULT_CALIBRATION_PERCENT,
@@ -447,16 +448,14 @@ def render_access_gate():
             st.query_params.clear()
         return
 
-    st.title("PocketQuant Beta")
-    st.caption("Sign in to keep chats and DSL projects available on every device.")
-    _legal_links()
-
     if not authenticated:
-        auth_result = firebase_auth_component(
-            firebaseConfig=auth_service.firebase_web_config(),
-            logoutNonce=str(st.session_state.get("auth_logout_nonce", "")),
-            key="firebase_auth_gate",
-            default=None,
+        auth_result = landing_page.render_login_landing(
+            firebase_auth_component,
+            firebase_config=auth_service.firebase_web_config(),
+            logout_nonce=str(st.session_state.get("auth_logout_nonce", "")),
+            legal_urls=legal_terms.public_legal_urls(
+                billing_service.public_app_url()
+            ),
         )
         if isinstance(auth_result, dict) and auth_result.get("event") == "authenticated":
             try:
@@ -472,6 +471,10 @@ def render_access_gate():
                 st.session_state.auth_expires_at = identity["expires_at"]
                 st.rerun()
         st.stop()
+
+    st.title("PocketQuant Beta")
+    st.caption("Sign in to keep chats and DSL projects available on every device.")
+    _legal_links()
 
     identity_label = (
         st.session_state.get("auth_display_name")

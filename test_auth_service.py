@@ -25,3 +25,16 @@ def test_auth_component_supports_google_email_and_streamlit_protocol():
     assert "streamlit:componentReady" in html
     assert "streamlit:setComponentValue" in html
     assert "getIdToken(true)" in html
+    assert 'class="google-mark"' in html
+
+
+def test_login_landing_contains_preview_and_unchanged_auth_gate():
+    source = (Path(__file__).parent / "landing_page.py").read_text(
+        encoding="utf-8"
+    )
+
+    assert "From market idea to" in source
+    assert "pq-preview" in source
+    assert "Interface preview · illustrative values" in source
+    assert "auth_component(" in source
+    assert 'key="firebase_auth_gate"' in source

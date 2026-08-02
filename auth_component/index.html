@@ -11,62 +11,79 @@
     }
     * { box-sizing: border-box; }
     body { margin: 0; background: transparent; }
-    .auth {
-      width: min(100%, 420px);
-      margin: 0 auto;
-      padding: 2px;
-    }
+    .auth { width: 100%; margin: 0; padding: 0; }
     button, input {
       width: 100%;
-      min-height: 43px;
-      border-radius: 9px;
+      min-height: 47px;
+      border-radius: 11px;
       font: inherit;
     }
     button {
       cursor: pointer;
-      border: 1px solid #d1d5db;
-      background: #f3f4f6;
-      color: #111827;
-      font-weight: 650;
+      border: 1px solid #dedfe3;
+      background: #f5f5f6;
+      color: #222329;
+      font-weight: 670;
+      letter-spacing: -0.01em;
+      transition: background 150ms ease, border-color 150ms ease, transform 150ms ease;
     }
-    button:hover { background: #e5e7eb; }
+    button:hover { background: #ececef; border-color: #d2d3d7; }
+    button:active { transform: translateY(1px); }
+    button.google {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 9px;
+      background: #fff;
+    }
+    .google-mark { width: 17px; height: 17px; flex: 0 0 auto; }
     button.primary {
-      border-color: #111827;
-      background: #111827;
+      border-color: #17181c;
+      background: #17181c;
       color: white;
+      box-shadow: 0 7px 18px rgba(17, 18, 22, 0.13);
     }
-    button.primary:hover { background: #000; }
+    button.primary:hover { background: #08090b; }
     input {
-      margin-top: 9px;
-      border: 1px solid #d1d5db;
-      background: white;
-      padding: 0 12px;
-      color: #111827;
+      margin-top: 8px;
+      border: 1px solid #dedfe3;
+      background: rgba(255,255,255,.92);
+      padding: 0 13px;
+      color: #1b1c20;
       outline: none;
     }
-    input:focus { border-color: #6b7280; box-shadow: 0 0 0 3px rgba(17,24,39,.08); }
+    input::placeholder { color: #a0a2a8; }
+    input:focus { border-color: #8b8e96; box-shadow: 0 0 0 4px rgba(80,101,245,.07); }
     .separator {
       display: flex;
       align-items: center;
       gap: 12px;
       margin: 15px 0 5px;
-      color: #6b7280;
-      font-size: 12px;
+      color: #9699a0;
+      font-size: 11px;
     }
     .separator::before, .separator::after {
       content: "";
       height: 1px;
       flex: 1;
-      background: #e5e7eb;
+      background: #e7e8ea;
     }
-    .actions { display: grid; grid-template-columns: 1fr 1fr; gap: 9px; margin-top: 10px; }
-    .status { min-height: 20px; margin: 9px 1px 0; font-size: 13px; color: #6b7280; }
+    .actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 9px; }
+    .status { min-height: 19px; margin: 8px 1px 0; font-size: 11px; color: #777a82; }
     .status.error { color: #b42318; }
   </style>
 </head>
 <body>
   <main class="auth">
-    <button id="google" type="button">Continue with Google</button>
+    <button id="google" class="google" type="button">
+      <svg class="google-mark" viewBox="0 0 18 18" aria-hidden="true">
+        <path fill="#4285F4" d="M17.64 9.205c0-.639-.057-1.252-.164-1.841H9v3.481h4.844a4.14 4.14 0 0 1-1.797 2.716v2.258h2.909c1.702-1.567 2.684-3.874 2.684-6.614Z"/>
+        <path fill="#34A853" d="M9 18c2.43 0 4.468-.806 5.956-2.181l-2.909-2.258c-.806.54-1.835.859-3.047.859-2.344 0-4.328-1.585-5.037-3.714H.956v2.332A8.999 8.999 0 0 0 9 18Z"/>
+        <path fill="#FBBC05" d="M3.963 10.706A5.42 5.42 0 0 1 3.681 9c0-.592.102-1.168.282-1.706V4.962H.956A8.995 8.995 0 0 0 0 9c0 1.452.347 2.827.956 4.038l3.007-2.332Z"/>
+        <path fill="#EA4335" d="M9 3.58c1.321 0 2.507.454 3.441 1.346l2.581-2.581C13.464.892 11.426 0 9 0A8.999 8.999 0 0 0 .956 4.962l3.007 2.332C4.672 5.165 6.656 3.58 9 3.58Z"/>
+      </svg>
+      Continue with Google
+    </button>
     <div class="separator">or use email</div>
     <input id="email" type="email" autocomplete="email" placeholder="Email address" />
     <input id="password" type="password" autocomplete="current-password" placeholder="Password" />
@@ -93,7 +110,7 @@
 
     const post = (type, extra = {}) =>
       window.parent.postMessage({ isStreamlitMessage: true, type, ...extra }, "*");
-    const setHeight = () => post("streamlit:setFrameHeight", { height: 252 });
+    const setHeight = () => post("streamlit:setFrameHeight", { height: 264 });
     const setValue = value => post("streamlit:setComponentValue", { value });
     const status = (message, isError = false) => {
       const node = document.getElementById("status");
