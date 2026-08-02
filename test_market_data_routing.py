@@ -148,6 +148,29 @@ def test_ingest_has_a_hard_request_budget():
     assert "request_count += 1" in source
 
 
+def test_coinapi_automatic_update_switch_defaults_to_enabled(monkeypatch):
+    monkeypatch.delenv(
+        coinapi_ingest.AUTO_UPDATE_ENABLED_ENV,
+        raising=False,
+    )
+    assert coinapi_ingest.automatic_updates_enabled() is True
+
+
+@pytest.mark.parametrize("value", ["false", "0", "no", "off", " disabled "])
+def test_coinapi_automatic_update_switch_can_pause_ingestion(monkeypatch, value):
+    monkeypatch.setenv(coinapi_ingest.AUTO_UPDATE_ENABLED_ENV, value)
+    assert coinapi_ingest.automatic_updates_enabled() is False
+    # The disabled path must return before importing BigQuery, reading the API
+    # key, constructing a client, or touching the network.
+    assert coinapi_ingest.ingest(client=object()) == 0
+
+
+@pytest.mark.parametrize("value", ["true", "1", "yes", "on", " TRUE "])
+def test_coinapi_automatic_update_switch_accepts_explicit_enable(monkeypatch, value):
+    monkeypatch.setenv(coinapi_ingest.AUTO_UPDATE_ENABLED_ENV, value)
+    assert coinapi_ingest.automatic_updates_enabled() is True
+
+
 def test_research_does_not_spend_repair_call_on_market_data_entitlement():
     repair_calls = []
 

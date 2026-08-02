@@ -18,6 +18,7 @@ import coinapi_market_data as market_data
 DEFAULT_SYMBOL_ID = "COINBASE_SPOT_BTC_USD"
 DEFAULT_START = "2015-01-01T00:00:00Z"
 PAGE_LIMIT = 100_000
+AUTO_UPDATE_ENABLED_ENV = "POCKETQUANT_COINAPI_AUTO_UPDATE_ENABLED"
 
 TABLE_SCHEMA = [
     ("symbol_id", "STRING", "REQUIRED"),
@@ -37,6 +38,15 @@ TABLE_SCHEMA = [
 
 class CoinAPIIngestError(RuntimeError):
     """Raised when CoinAPI or BigQuery ingestion cannot complete safely."""
+
+
+def automatic_updates_enabled() -> bool:
+    """Return whether scheduled CoinAPI ingestion may make paid API requests."""
+
+    value = os.getenv(AUTO_UPDATE_ENABLED_ENV)
+    if value is None:
+        return True
+    return value.strip().lower() in {"1", "true", "yes", "on"}
 
 
 def _bigquery_module():
@@ -253,6 +263,11 @@ def ingest(
     max_requests: int | None = None,
     client=None,
 ) -> int:
+    # This guard deliberately runs before creating a BigQuery client, reading a
+    # secret, or opening an HTTP session. A disabled scheduled job is therefore
+    # a true no-op and cannot consume CoinAPI credits accidentally.
+    if not automatic_updates_enabled():
+        return 0
     bigquery = _bigquery_module()
     client = client or bigquery.Client(
         project=market_data.bigquery_project(),
@@ -324,6 +339,12 @@ def main() -> None:
     if args.setup_only:
         ensure_bigquery_resources()
         print(f"Ready: {market_data.fully_qualified_table()}")
+        return
+    if not automatic_updates_enabled():
+        print(
+            "CoinAPI ingestion paused: "
+            f"{AUTO_UPDATE_ENABLED_ENV}=false. No API or BigQuery request was made."
+        )
         return
     count = ingest(
         symbol_id=args.symbol_id,
