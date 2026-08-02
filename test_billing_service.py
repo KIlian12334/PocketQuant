@@ -69,6 +69,34 @@ def test_subscription_access_never_includes_live_terminal(monkeypatch):
     )
 
 
+def test_active_premium_plus_grant_has_private_beta_access(monkeypatch):
+    configure_billing(monkeypatch)
+    paid = {
+        "status": "active",
+        "stripe_price_id": "price_monthly_699",
+        "livemode": True,
+    }
+
+    tier = billing_service.resolve_access_tier(
+        beta_access_granted=False,
+        billing_state=paid,
+        internal_access_state={"active": True, "tier": "premium_plus"},
+    )
+
+    assert tier == billing_service.ACCESS_PREMIUM_PLUS
+    assert billing_service.can_access_live_terminal(tier) is True
+    assert "Live Terminal" in billing_service.workspace_options_for_access_tier(tier)
+
+
+def test_inactive_or_unknown_internal_grants_are_denied():
+    for state in (
+        {},
+        {"active": False, "tier": "premium_plus"},
+        {"active": True, "tier": "administrator"},
+    ):
+        assert billing_service.internal_access_tier(state) == billing_service.ACCESS_NONE
+
+
 def test_unpaid_wrong_price_and_cancelled_subscriptions_are_denied(monkeypatch):
     configure_billing(monkeypatch)
     for state in (

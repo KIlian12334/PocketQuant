@@ -19,7 +19,10 @@ class MarketDataAccessError(RuntimeError):
 def data_source_for_access_tier(access_tier: str) -> str:
     """Return the only market-data source an access tier may use."""
     tier = str(access_tier or "").strip().lower()
-    if tier == billing_service.ACCESS_BETA:
+    if tier in {
+        billing_service.ACCESS_BETA,
+        billing_service.ACCESS_PREMIUM_PLUS,
+    }:
         return DATA_SOURCE_YAHOO
     if tier == billing_service.ACCESS_SUBSCRIBER:
         return DATA_SOURCE_COINAPI_BIGQUERY

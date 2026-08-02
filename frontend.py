@@ -379,12 +379,36 @@ def _current_billing_state(*, force: bool = False) -> dict:
     return state
 
 
+def _current_internal_access_state(*, force: bool = False) -> dict:
+    uid = str(st.session_state.get("auth_uid", "")).strip()
+    if not uid:
+        return {}
+    loaded_at = float(
+        st.session_state.get("_internal_access_state_loaded_at", 0) or 0
+    )
+    cached = st.session_state.get("_internal_access_state")
+    if not force and isinstance(cached, dict) and time.time() - loaded_at < 30:
+        return cached
+    try:
+        state = billing_service.load_internal_access_state(uid)
+    except Exception as exc:
+        st.session_state._internal_access_error = str(exc)
+        return cached if isinstance(cached, dict) else {}
+    st.session_state._internal_access_state = state
+    st.session_state._internal_access_state_loaded_at = time.time()
+    st.session_state.pop("_internal_access_error", None)
+    return state
+
+
 def _current_access_tier(*, force_billing_refresh: bool = False) -> str:
     if not ACCESS_GATE_ENABLED:
         return billing_service.ACCESS_BETA
     tier = billing_service.resolve_access_tier(
         beta_access_granted=bool(st.session_state.get("beta_access_granted")),
         billing_state=_current_billing_state(force=force_billing_refresh),
+        internal_access_state=_current_internal_access_state(
+            force=force_billing_refresh
+        ),
     )
     st.session_state._access_tier = tier
     return tier
@@ -608,6 +632,9 @@ def _sign_out_current_user() -> None:
         "_billing_state_loaded_at",
         "_billing_error",
         "_billing_checkout_url",
+        "_internal_access_state",
+        "_internal_access_state_loaded_at",
+        "_internal_access_error",
         "_cloud_workspace_loaded",
         "_cloud_last_saved_fingerprint",
         "_cloud_last_saved_at",
@@ -5934,6 +5961,9 @@ with st.sidebar:
             st.caption("Market data: **CoinAPI crypto only**")
             st.caption("Live Terminal: **not included**")
             _render_subscription_management()
+        elif access_tier == billing_service.ACCESS_PREMIUM_PLUS:
+            st.caption("Plan: **Premium+ · private beta**")
+            st.caption("Market data: **Yahoo Finance**")
         elif access_tier == billing_service.ACCESS_BETA:
             st.caption("Plan: **Beta access**")
             st.caption("Market data: **Yahoo Finance available**")

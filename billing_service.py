@@ -15,11 +15,13 @@ import cloud_persistence
 
 STRIPE_API_VERSION = "2026-06-24.dahlia"
 BILLING_DOCUMENT = "subscription"
+INTERNAL_ACCESS_DOCUMENT = "access"
 WEBHOOK_EVENT_COLLECTION = "pocketquant_stripe_webhook_events"
 PAID_ACCESS_STATUS = "active"
 ACCESS_NONE = "none"
 ACCESS_BETA = "beta"
 ACCESS_SUBSCRIBER = "subscriber"
+ACCESS_PREMIUM_PLUS = "premium_plus"
 EXPECTED_CURRENCY = "eur"
 EXPECTED_UNIT_AMOUNT = 699
 EXPECTED_INTERVAL = "month"
@@ -123,11 +125,42 @@ def _billing_reference(uid: str, client=None):
     return profile_ref.collection("billing").document(billing_document_name())
 
 
+def _internal_access_reference(uid: str, client=None):
+    """Return the server-side entitlement document for a verified Firebase user."""
+
+    client = client or cloud_persistence._firestore_client()
+    profile_id = cloud_persistence.profile_document_id_from_uid(uid)
+    profile_ref = client.collection(cloud_persistence.PROFILE_COLLECTION).document(
+        profile_id
+    )
+    return profile_ref.collection("entitlements").document(INTERNAL_ACCESS_DOCUMENT)
+
+
 def load_billing_state(uid: str, client=None) -> dict[str, Any]:
     if not str(uid or "").strip():
         return {}
     snapshot = _billing_reference(uid, client=client).get()
     return snapshot.to_dict() or {} if snapshot.exists else {}
+
+
+def load_internal_access_state(uid: str, client=None) -> dict[str, Any]:
+    """Load a manually granted, account-bound entitlement from Firestore."""
+
+    if not str(uid or "").strip():
+        return {}
+    snapshot = _internal_access_reference(uid, client=client).get()
+    return snapshot.to_dict() or {} if snapshot.exists else {}
+
+
+def internal_access_tier(state: Any) -> str:
+    """Return a trusted internal tier or ACCESS_NONE for malformed grants."""
+
+    if not isinstance(state, dict) or not bool(state.get("active")):
+        return ACCESS_NONE
+    tier = str(state.get("tier", "")).strip().lower()
+    if tier != ACCESS_PREMIUM_PLUS:
+        return ACCESS_NONE
+    return tier
 
 
 def paid_subscription_is_active(state: Any) -> bool:
@@ -143,7 +176,15 @@ def paid_subscription_is_active(state: Any) -> bool:
     return True
 
 
-def resolve_access_tier(*, beta_access_granted: bool, billing_state: Any) -> str:
+def resolve_access_tier(
+    *,
+    beta_access_granted: bool,
+    billing_state: Any,
+    internal_access_state: Any = None,
+) -> str:
+    internal_tier = internal_access_tier(internal_access_state)
+    if internal_tier != ACCESS_NONE:
+        return internal_tier
     if beta_access_granted:
         return ACCESS_BETA
     if paid_subscription_is_active(billing_state):
@@ -152,9 +193,9 @@ def resolve_access_tier(*, beta_access_granted: bool, billing_state: Any) -> str
 
 
 def can_access_live_terminal(access_tier: str) -> bool:
-    """Only access-code beta accounts can ever open or deploy to Live Terminal."""
+    """Only private beta and Premium+ accounts may open the Live Terminal."""
 
-    return str(access_tier) == ACCESS_BETA
+    return str(access_tier) in {ACCESS_BETA, ACCESS_PREMIUM_PLUS}
 
 
 def workspace_options_for_access_tier(access_tier: str) -> list[str]:

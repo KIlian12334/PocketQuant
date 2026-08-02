@@ -28,6 +28,24 @@ def test_access_code_accounts_keep_yahoo_fetcher():
     )
 
 
+def test_premium_plus_accounts_keep_yahoo_fetcher():
+    sentinel = object()
+    backtester = SimpleNamespace(fetch_market_data=sentinel)
+
+    fetcher = market_data_router.market_data_fetcher_for_access_tier(
+        backtester,
+        billing_service.ACCESS_PREMIUM_PLUS,
+    )
+
+    assert fetcher is sentinel
+    assert (
+        market_data_router.data_source_for_access_tier(
+            billing_service.ACCESS_PREMIUM_PLUS
+        )
+        == market_data_router.DATA_SOURCE_YAHOO
+    )
+
+
 def test_subscription_accounts_are_routed_to_coinapi_bigquery():
     backtester = SimpleNamespace(fetch_market_data=lambda _: "yahoo")
 
