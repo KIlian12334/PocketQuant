@@ -85,6 +85,21 @@ class FrontendEvaluationUiTests(unittest.TestCase):
         self.assertIn('key="profile_refresh_subscription_status"', source)
         self.assertIn('key="workspace_profile"', source)
 
+    def test_authenticated_app_uses_the_landing_preview_visual_system(self):
+        source = Path("frontend.py").read_text(encoding="utf-8")
+        for shared_token in (
+            "--pq-ink: #101114",
+            "--pq-muted: #6f727a",
+            "--pq-blue: #5065f5",
+            "--pq-violet: #9963e9",
+            "--pq-cyan: #28bfcb",
+            "background: #efeff1",
+            "border: 1px solid #e5e6e8",
+        ):
+            self.assertIn(shared_token, source)
+        self.assertIn('[data-testid="stSidebar"] > div:first-child', source)
+        self.assertIn('[data-testid="stPopover"] > button p', source)
+
 
 if __name__ == "__main__":
     unittest.main()

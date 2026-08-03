@@ -470,6 +470,7 @@ def _render_profile_settings() -> None:
     with st.popover(
         "Profile",
         icon=":material/account_circle:",
+        help="Profile settings",
         use_container_width=True,
     ):
         st.markdown("#### Profile settings")
@@ -790,27 +791,38 @@ st.markdown(
     """
     <style>
     :root {
-        --pq-ink: #0f172a;
-        --pq-muted: #6b6b6b;
-        --pq-line: #dedede;
+        --pq-ink: #101114;
+        --pq-muted: #6f727a;
+        --pq-line: #e4e5e8;
         --pq-surface: #ffffff;
-        --pq-surface-soft: #f7f7f7;
-        --pq-accent: #111111;
-        --pq-accent-hover: #000000;
-        --pq-radius: 14px;
-        --pq-shadow: 0 1px 2px rgba(15, 23, 42, 0.04), 0 8px 24px rgba(15, 23, 42, 0.045);
+        --pq-surface-soft: #f7f7f8;
+        --pq-nav: #fbfbfc;
+        --pq-blue: #5065f5;
+        --pq-violet: #9963e9;
+        --pq-cyan: #28bfcb;
+        --pq-accent: #23252a;
+        --pq-accent-hover: #111216;
+        --pq-radius: 13px;
+        --pq-shadow: 0 1px 2px rgba(25, 29, 45, 0.025);
     }
     html, body, [class*="css"] {
         font-family: Inter, ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
         color: var(--pq-ink);
     }
     .stApp {
-        background: #ffffff;
+        background: #f7f7f8;
     }
     [data-testid="stHeader"] {
-        background: rgba(246, 246, 246, 0.9);
-        backdrop-filter: blur(12px);
-        border-bottom: 1px solid rgba(226, 232, 240, 0.75);
+        background: rgba(251, 251, 252, 0.94);
+        backdrop-filter: blur(18px);
+        border-bottom: 1px solid #e6e7e9;
+    }
+    [data-testid="stAppViewContainer"] > .main {
+        background: #ffffff;
+    }
+    [data-testid="stSidebar"] > div:first-child {
+        background: var(--pq-nav);
+        border-right: 1px solid #e6e7e9;
     }
     [data-testid="stAppViewContainer"] > .main .block-container {
         width: 100%;
@@ -862,8 +874,8 @@ st.markdown(
         transition: border-color 150ms ease, box-shadow 150ms ease, transform 150ms ease;
     }
     .pq-card:hover {
-        border-color: #cbd5e1;
-        box-shadow: 0 10px 28px rgba(15, 23, 42, 0.08);
+        border-color: #d5d6da;
+        box-shadow: 0 4px 16px rgba(25, 29, 45, 0.045);
         transform: translateY(-1px);
     }
     .pq-card-title {
@@ -896,13 +908,13 @@ st.markdown(
     [data-testid="stVerticalBlockBorderWrapper"] {
         border-color: var(--pq-line) !important;
         border-radius: var(--pq-radius) !important;
-        background: rgba(255, 255, 255, 0.96);
+        background: #ffffff;
         box-shadow: var(--pq-shadow);
     }
     [data-testid="stMetric"] {
-        background: var(--pq-surface-soft);
-        border: 1px solid #edf2f7;
-        border-radius: 12px;
+        background: #ffffff;
+        border: 1px solid #e5e6e8;
+        border-radius: 11px;
         padding: 0.8rem 0.9rem;
     }
     [data-testid="stMetricLabel"] {
@@ -920,36 +932,54 @@ st.markdown(
     .stButton > button,
     .stDownloadButton > button {
         min-height: 2.35rem;
-        border: 1px solid #d4d4d4;
-        border-radius: 10px;
-        background: #eeeeee;
-        color: #111111;
-        font-weight: 650;
-        box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+        border: 1px solid #e0e1e4;
+        border-radius: 9px;
+        background: #ffffff;
+        color: #34363b;
+        font-weight: 640;
+        box-shadow: none;
         transition: all 140ms ease;
     }
     .stButton > button:hover,
     .stDownloadButton > button:hover {
-        border-color: #b8b8b8;
-        background: #e4e4e4;
-        color: #000000;
-        box-shadow: 0 2px 6px rgba(0, 0, 0, 0.07);
+        border-color: #d3d4d8;
+        background: #f5f5f6;
+        color: #16171a;
+        box-shadow: none;
     }
     .stButton > button[kind="primary"] {
-        border-color: #c8c8c8;
-        background: #e8e8e8;
-        color: #111111;
-        box-shadow: 0 1px 3px rgba(0, 0, 0, 0.07);
+        border-color: #dedfe3;
+        background: #efeff1;
+        color: #16171a;
+        box-shadow: none;
     }
     .stButton > button[kind="primary"]:hover {
-        border-color: #a9a9a9;
-        background: #dddddd;
-        color: #000000;
+        border-color: #d4d5d9;
+        background: #e8e8eb;
+        color: #111216;
     }
     .stButton > button p,
     .stDownloadButton > button p {
         color: inherit !important;
         font-weight: inherit;
+    }
+    [data-testid="stSidebar"] .stButton > button {
+        justify-content: flex-start;
+        border-color: transparent;
+        background: transparent;
+        color: #6e7179;
+        box-shadow: none;
+    }
+    [data-testid="stSidebar"] .stButton > button:hover {
+        border-color: transparent;
+        background: #f0f0f2;
+        color: #282a30;
+    }
+    [data-testid="stSidebar"] .stButton > button[kind="primary"] {
+        border-color: transparent;
+        background: #efeff1;
+        color: #282a30;
+        box-shadow: none;
     }
     [class*="st-key-edu_nav_"] {
         margin-bottom: -0.3rem;
@@ -988,43 +1018,43 @@ st.markdown(
     [data-testid="stTextInput"] input,
     [data-testid="stTextArea"] textarea,
     [data-baseweb="select"] > div {
-        border-color: #cbd5e1 !important;
-        border-radius: 10px !important;
+        border-color: #e0e1e4 !important;
+        border-radius: 9px !important;
         background: #ffffff !important;
         box-shadow: none !important;
     }
     [data-testid="stTextInput"] input:focus,
     [data-testid="stTextArea"] textarea:focus {
         border-color: var(--pq-accent) !important;
-        box-shadow: 0 0 0 3px rgba(0, 0, 0, 0.08) !important;
+        box-shadow: 0 0 0 3px rgba(80, 101, 245, 0.10) !important;
     }
     [data-testid="stExpander"] {
         border: 1px solid var(--pq-line);
-        border-radius: 12px;
-        background: rgba(255, 255, 255, 0.82);
+        border-radius: 11px;
+        background: #ffffff;
         overflow: hidden;
     }
     [data-testid="stExpander"] summary {
         font-weight: 650;
-        color: #334155;
+        color: #34363b;
     }
     .stTabs [data-baseweb="tab-list"] {
-        gap: 0.3rem;
-        padding: 0.25rem;
-        border-radius: 12px;
-        background: #eef2f6;
+        gap: 0.2rem;
+        padding: 0.2rem;
+        border-radius: 10px;
+        background: #f2f2f4;
     }
     .stTabs [data-baseweb="tab"] {
         height: 2.35rem;
         padding: 0 0.9rem;
-        border-radius: 9px;
+        border-radius: 8px;
         color: var(--pq-muted);
         font-weight: 650;
     }
     .stTabs [aria-selected="true"] {
         background: #ffffff;
         color: var(--pq-ink);
-        box-shadow: 0 1px 3px rgba(15, 23, 42, 0.10);
+        box-shadow: 0 1px 2px rgba(25, 29, 45, 0.04);
     }
     [data-testid="stDialog"] > div {
         border-radius: 18px;
@@ -1033,7 +1063,8 @@ st.markdown(
     }
     [data-testid="stDataFrame"],
     [data-testid="stPlotlyChart"] {
-        border-radius: 10px;
+        border: 1px solid #e5e6e8;
+        border-radius: 13px;
         overflow: hidden;
     }
     [data-testid="stAlert"] {
@@ -1068,32 +1099,51 @@ st.markdown(
         z-index: 1000001;
         width: min(46rem, calc(100vw - 8rem));
         max-width: 46rem;
-        padding: 0.35rem 0.45rem;
+        padding: 0.25rem 0.3rem;
         margin: 0;
-        border: 1px solid var(--pq-line);
-        border-radius: 999px;
-        background: rgba(255, 255, 255, 0.94);
-        backdrop-filter: blur(10px);
-        box-shadow: 0 8px 24px rgba(15, 23, 42, 0.08);
+        border: 1px solid #e1e2e5;
+        border-radius: 12px;
+        background: rgba(255, 255, 255, 0.97);
+        backdrop-filter: blur(18px);
+        box-shadow: 0 8px 30px rgba(25, 29, 45, 0.07);
         transform: translateX(-50%);
     }
     .st-key-workspace_mode_switch_shell [data-testid="stSegmentedControl"] {
         margin: 0;
     }
-    .st-key-workspace_profile [data-testid="stPopover"] > button {
+    .st-key-workspace_mode_switch_shell [data-testid="stSegmentedControl"] button {
         min-height: 2.25rem;
-        padding-right: 0.65rem;
-        padding-left: 0.65rem;
         border: 0;
-        border-left: 1px solid var(--pq-line);
-        border-radius: 0 999px 999px 0;
+        border-radius: 8px;
+        color: #747780;
         background: transparent;
         box-shadow: none;
+        font-size: 0.78rem;
+        font-weight: 620;
         white-space: nowrap;
     }
-    .st-key-workspace_profile [data-testid="stPopover"] > button:hover {
-        background: #eeeeee;
+    .st-key-workspace_mode_switch_shell [data-testid="stSegmentedControl"] button[aria-pressed="true"] {
+        color: #16171a;
+        background: #efeff1;
+    }
+    .st-key-workspace_profile [data-testid="stPopover"] > button {
+        width: 2.25rem;
+        min-width: 2.25rem;
+        min-height: 2.25rem;
+        padding: 0;
+        border: 1px solid #dddfe3;
+        border-radius: 50%;
+        background: #f5f5f6;
         box-shadow: none;
+        color: #4b4e56;
+    }
+    .st-key-workspace_profile [data-testid="stPopover"] > button:hover {
+        border-color: #d0d2d7;
+        background: #ececef;
+        box-shadow: none;
+    }
+    .st-key-workspace_profile [data-testid="stPopover"] > button p {
+        display: none;
     }
     .st-key-chart_suite_back {
         position: fixed;
@@ -1141,11 +1191,11 @@ st.markdown(
     }
     .st-key-nl_chat_model_bar [data-testid="stPopover"] > button {
         min-height: 2.2rem;
-        border: 1px solid #d4d4d4;
-        border-radius: 999px;
-        background: rgba(238, 238, 238, 0.96);
-        color: #111111;
-        box-shadow: 0 2px 8px rgba(0, 0, 0, 0.07);
+        border: 1px solid #e0e1e4;
+        border-radius: 9px;
+        background: rgba(255, 255, 255, 0.97);
+        color: #34363b;
+        box-shadow: 0 3px 12px rgba(25, 29, 45, 0.045);
     }
     [class*="st-key-nl_chat_history_"],
     [class*="st-key-research_chat_history_"] {
@@ -1155,13 +1205,33 @@ st.markdown(
     }
     [class*="st-key-nl_chat_history_"] [data-testid="stChatMessage"],
     [class*="st-key-research_chat_history_"] [data-testid="stChatMessage"] {
+        margin-bottom: 0.65rem;
         padding-left: clamp(0rem, 1.2vw, 0.75rem);
         padding-right: clamp(0rem, 1.2vw, 0.75rem);
+        border: 1px solid #e7e7ea;
+        border-radius: 13px;
+        background: #ffffff;
+    }
+    [class*="st-key-nl_chat_history_"] [data-testid="stChatMessage"][aria-label*="user" i],
+    [class*="st-key-research_chat_history_"] [data-testid="stChatMessage"][aria-label*="user" i] {
+        border-color: #23252a;
+        background: #23252a;
+        color: #ffffff;
+    }
+    [class*="st-key-nl_chat_history_"] [data-testid="stChatMessage"][aria-label*="user" i] p,
+    [class*="st-key-research_chat_history_"] [data-testid="stChatMessage"][aria-label*="user" i] p {
+        color: #ffffff;
     }
     [data-testid="stChatInput"] {
         width: min(100%, 76rem);
         margin-right: auto;
         margin-left: auto;
+    }
+    [data-testid="stChatInput"] > div {
+        border-color: #dedfe3;
+        border-radius: 12px;
+        background: #ffffff;
+        box-shadow: 0 10px 30px rgba(25, 29, 45, 0.08);
     }
     @media (max-width: 900px) {
         [data-testid="stAppViewContainer"] > .main .block-container {
@@ -1174,6 +1244,19 @@ st.markdown(
             top: 0.45rem;
             width: calc(100vw - 1rem);
             max-width: none;
+        }
+        .st-key-workspace_mode_switch_shell [data-testid="stSegmentedControl"] {
+            overflow-x: auto;
+            scrollbar-width: none;
+        }
+        .st-key-workspace_mode_switch_shell [data-testid="stSegmentedControl"]::-webkit-scrollbar {
+            display: none;
+        }
+        .st-key-workspace_mode_switch_shell [data-testid="stSegmentedControl"] button {
+            min-width: max-content;
+            padding-right: 0.45rem;
+            padding-left: 0.45rem;
+            font-size: 0.7rem;
         }
         .st-key-chart_suite_back {
             top: 4.05rem;
@@ -6005,7 +6088,7 @@ if pending_workspace_mode in workspace_options:
 
 with st.container(key="workspace_mode_switch_shell"):
     mode_col, profile_col = st.columns(
-        [0.86, 0.14],
+        [0.93, 0.07],
         gap=None,
         vertical_alignment="center",
     )
