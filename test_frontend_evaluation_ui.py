@@ -68,6 +68,15 @@ class FrontendEvaluationUiTests(unittest.TestCase):
         self.assertIn('key="strategy_capability_mode"', source)
         self.assertNotIn('key="advanced_features_enabled"', source)
 
+    def test_workspaces_use_one_page_scroll_without_fixed_chat_frames(self):
+        source = Path("frontend.py").read_text(encoding="utf-8")
+        self.assertNotIn('st.title("PocketQuant Backtesting Terminal")', source)
+        self.assertNotIn("height=900", source)
+        self.assertIn('[class*="st-key-nl_chat_history_"]', source)
+        self.assertIn('[class*="st-key-research_chat_history_"]', source)
+        self.assertIn("with st.sidebar:", source)
+        self.assertIn('key="workspace_mode_switch_shell"', source)
+
 
 if __name__ == "__main__":
     unittest.main()

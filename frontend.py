@@ -711,7 +711,6 @@ def _autosave_cloud_workspace() -> None:
 
 
 _load_cloud_workspace_once()
-st.title("PocketQuant Backtesting Terminal")
 st.markdown(
     """
     <style>
@@ -731,7 +730,7 @@ st.markdown(
         color: var(--pq-ink);
     }
     .stApp {
-        background: #f6f6f6;
+        background: #ffffff;
     }
     [data-testid="stHeader"] {
         background: rgba(246, 246, 246, 0.9);
@@ -739,9 +738,10 @@ st.markdown(
         border-bottom: 1px solid rgba(226, 232, 240, 0.75);
     }
     [data-testid="stAppViewContainer"] > .main .block-container {
-        max-width: 1440px;
-        padding-top: 4.75rem;
-        padding-bottom: 4rem;
+        width: 100%;
+        max-width: none;
+        min-height: 100dvh;
+        padding: 4.35rem clamp(1rem, 2.4vw, 2.75rem) 1.5rem;
     }
     h1, h2, h3 {
         color: var(--pq-ink);
@@ -1057,28 +1057,28 @@ st.markdown(
         color: #111111;
         box-shadow: 0 2px 8px rgba(0, 0, 0, 0.07);
     }
-    [class*="st-key-nl_chat_history_"] {
-        max-height: calc(100vh - 8.75rem);
-        min-height: 24rem;
-        margin-top: -0.2rem;
-        padding: 2.55rem 0.35rem 0.35rem 0;
-        overscroll-behavior: contain;
-        scrollbar-gutter: stable;
+    [class*="st-key-nl_chat_history_"],
+    [class*="st-key-research_chat_history_"] {
+        width: min(100%, 76rem);
+        margin: 0 auto;
+        padding: 2.65rem 0.25rem 6.25rem;
     }
-    [class*="st-key-nl_chat_history_"]::-webkit-scrollbar {
-        width: 8px;
+    [class*="st-key-nl_chat_history_"] [data-testid="stChatMessage"],
+    [class*="st-key-research_chat_history_"] [data-testid="stChatMessage"] {
+        padding-left: clamp(0rem, 1.2vw, 0.75rem);
+        padding-right: clamp(0rem, 1.2vw, 0.75rem);
     }
-    [class*="st-key-nl_chat_history_"]::-webkit-scrollbar-thumb {
-        border: 2px solid transparent;
-        border-radius: 999px;
-        background: #c8c8c8;
-        background-clip: padding-box;
+    [data-testid="stChatInput"] {
+        width: min(100%, 76rem);
+        margin-right: auto;
+        margin-left: auto;
     }
     @media (max-width: 900px) {
         [data-testid="stAppViewContainer"] > .main .block-container {
             padding-left: 1rem;
             padding-right: 1rem;
-            padding-top: 4.5rem;
+            padding-top: 4.2rem;
+            padding-bottom: 1rem;
         }
         .st-key-workspace_mode_switch_shell {
             top: 0.45rem;
@@ -1097,10 +1097,9 @@ st.markdown(
             top: 4rem;
             width: min(26rem, calc(100vw - 1rem));
         }
-        [class*="st-key-nl_chat_history_"] {
-            min-height: 18rem;
-            max-height: calc(100vh - 8.25rem);
-            padding-top: 2.4rem;
+        [class*="st-key-nl_chat_history_"],
+        [class*="st-key-research_chat_history_"] {
+            padding: 2.4rem 0 5.5rem;
         }
     }
     [data-stale="true"],
@@ -4411,7 +4410,6 @@ def render_research_workspace() -> None:
 
     with st.container(
         key=f"research_chat_history_{chat['id']}",
-        height=900,
         border=False,
     ):
         messages = chat.get("messages", [])
@@ -4521,7 +4519,6 @@ def render_natural_language_chat_workspace():
 
     with st.container(
         key=f"nl_chat_history_{chat['id']}",
-        height=900,
         border=False,
     ):
         messages = chat.get("messages", [])
