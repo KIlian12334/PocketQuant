@@ -77,6 +77,14 @@ class FrontendEvaluationUiTests(unittest.TestCase):
         self.assertIn("with st.sidebar:", source)
         self.assertIn('key="workspace_mode_switch_shell"', source)
 
+    def test_top_workspace_switch_contains_profile_and_plan_controls(self):
+        source = Path("frontend.py").read_text(encoding="utf-8")
+        self.assertIn("def _render_profile_settings()", source)
+        self.assertIn('"Profile",\n        icon=":material/account_circle:"', source)
+        self.assertIn('key="profile_sign_out"', source)
+        self.assertIn('key="profile_refresh_subscription_status"', source)
+        self.assertIn('key="workspace_profile"', source)
+
 
 if __name__ == "__main__":
     unittest.main()

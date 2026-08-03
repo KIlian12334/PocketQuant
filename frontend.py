@@ -431,6 +431,81 @@ def _render_subscription_management() -> None:
     )
 
 
+def _profile_plan_details(access_tier: str) -> tuple[str, str]:
+    if access_tier == billing_service.ACCESS_SUBSCRIBER:
+        billing_state = _current_billing_state()
+        billing_status = str(billing_state.get("status", "")).strip().lower()
+        if bool(billing_state.get("cancel_at_period_end")):
+            return "PocketQuant · €6.99/month", "Ends this billing period"
+        status_labels = {
+            "active": "Active",
+            "trialing": "Trial",
+            "past_due": "Payment due",
+            "unpaid": "Payment required",
+            "paused": "Paused",
+            "canceled": "Cancelled",
+            "cancelled": "Cancelled",
+        }
+        return (
+            "PocketQuant · €6.99/month",
+            status_labels.get(billing_status, billing_status.title() or "Active"),
+        )
+    if access_tier == billing_service.ACCESS_PREMIUM_PLUS:
+        return "Premium+ · private beta", "Active"
+    if access_tier == billing_service.ACCESS_BETA:
+        return "Beta access", "Active"
+    return "No active plan", "Inactive"
+
+
+def _render_profile_settings() -> None:
+    access_tier = _current_access_tier()
+    plan_label, plan_status = _profile_plan_details(access_tier)
+    account_label = (
+        st.session_state.get("auth_display_name")
+        or st.session_state.get("auth_email")
+        or "Local beta session"
+    )
+    account_email = str(st.session_state.get("auth_email", "")).strip()
+
+    with st.popover(
+        "Profile",
+        icon=":material/account_circle:",
+        use_container_width=True,
+    ):
+        st.markdown("#### Profile settings")
+        st.caption("ACCOUNT")
+        st.markdown(f"**{account_label}**")
+        if account_email and account_email != account_label:
+            st.caption(account_email)
+
+        st.divider()
+        st.caption("ACCESS")
+        plan_col, status_col = st.columns([0.68, 0.32], vertical_alignment="center")
+        with plan_col:
+            st.markdown(f"**{plan_label}**")
+        with status_col:
+            st.caption(plan_status)
+
+        if access_tier == billing_service.ACCESS_SUBSCRIBER:
+            _render_subscription_management()
+            if st.button(
+                "Refresh subscription status",
+                key="profile_refresh_subscription_status",
+                use_container_width=True,
+            ):
+                _current_billing_state(force=True)
+                st.rerun()
+
+        if st.session_state.get("auth_uid") and st.button(
+            "Log out",
+            key="profile_sign_out",
+            use_container_width=True,
+        ):
+            _autosave_cloud_workspace()
+            _sign_out_current_user()
+            st.rerun()
+
+
 def render_access_gate():
     if not ACCESS_GATE_ENABLED:
         return
@@ -991,8 +1066,8 @@ st.markdown(
         top: 0.55rem;
         left: 50%;
         z-index: 1000001;
-        width: min(38rem, calc(100vw - 8rem));
-        max-width: 38rem;
+        width: min(46rem, calc(100vw - 8rem));
+        max-width: 46rem;
         padding: 0.35rem 0.45rem;
         margin: 0;
         border: 1px solid var(--pq-line);
@@ -1004,6 +1079,21 @@ st.markdown(
     }
     .st-key-workspace_mode_switch_shell [data-testid="stSegmentedControl"] {
         margin: 0;
+    }
+    .st-key-workspace_profile [data-testid="stPopover"] > button {
+        min-height: 2.25rem;
+        padding-right: 0.65rem;
+        padding-left: 0.65rem;
+        border: 0;
+        border-left: 1px solid var(--pq-line);
+        border-radius: 0 999px 999px 0;
+        background: transparent;
+        box-shadow: none;
+        white-space: nowrap;
+    }
+    .st-key-workspace_profile [data-testid="stPopover"] > button:hover {
+        background: #eeeeee;
+        box-shadow: none;
     }
     .st-key-chart_suite_back {
         position: fixed;
@@ -5914,12 +6004,21 @@ if pending_workspace_mode in workspace_options:
     st.session_state.workspace_mode = pending_workspace_mode
 
 with st.container(key="workspace_mode_switch_shell"):
-    app_mode = st.segmented_control(
-        "Workspace",
-        options=workspace_options,
-        key="workspace_mode",
-        label_visibility="collapsed",
+    mode_col, profile_col = st.columns(
+        [0.86, 0.14],
+        gap=None,
+        vertical_alignment="center",
     )
+    with mode_col:
+        app_mode = st.segmented_control(
+            "Workspace",
+            options=workspace_options,
+            key="workspace_mode",
+            label_visibility="collapsed",
+        )
+    with profile_col:
+        with st.container(key="workspace_profile"):
+            _render_profile_settings()
 input_mode = "Strategy JSON" if app_mode == "DSL Coding" else app_mode
 
 if st.session_state.get("chart_suite_open"):
