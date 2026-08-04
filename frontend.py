@@ -504,15 +504,18 @@ def _profile_settings_dialog() -> None:
         st.rerun()
 
 
-def _render_profile_settings() -> None:
-    if st.button(
-        "Profile",
-        key="profile_menu_button",
-        icon=":material/account_circle:",
-        help="Profile settings",
-        width="content",
-    ):
-        _profile_settings_dialog()
+PROFILE_NAV_OPTION = "Profile"
+
+
+def _handle_workspace_navigation_change() -> None:
+    """Keep Profile button-like while normal entries switch workspaces."""
+
+    selection = str(st.session_state.get("workspace_navigation", "")).strip()
+    if selection == PROFILE_NAV_OPTION:
+        st.session_state._open_profile_settings = True
+        return
+    if selection:
+        st.session_state.workspace_mode = selection
 
 
 def render_access_gate():
@@ -1118,35 +1121,29 @@ st.markdown(
         top: 0.55rem;
         left: 50%;
         z-index: 1000001;
-        width: min(46rem, calc(100vw - 8rem));
-        max-width: 46rem;
-        padding: 0.25rem 0.3rem;
+        width: fit-content;
+        max-width: calc(100vw - 2rem);
+        padding: 0;
         margin: 0;
+        border: 0;
+        background: transparent;
+        box-shadow: none;
+        transform: translateX(-50%);
+    }
+    .st-key-workspace_mode_switch_shell [data-testid="stSegmentedControl"] {
+        margin: 0;
+        max-width: calc(100vw - 2rem);
+        padding: 0.25rem 0.3rem;
         border: 1px solid #e1e2e5;
         border-radius: 12px;
         background: rgba(255, 255, 255, 0.97);
         backdrop-filter: blur(18px);
         box-shadow: 0 8px 30px rgba(25, 29, 45, 0.07);
-        transform: translateX(-50%);
-    }
-    .st-key-workspace_mode_switch_shell [data-testid="stSegmentedControl"] {
-        margin: 0;
         overflow-x: auto;
         scrollbar-width: none;
     }
     .st-key-workspace_mode_switch_shell [data-testid="stSegmentedControl"]::-webkit-scrollbar {
         display: none;
-    }
-    .st-key-workspace_mode_switch_shell [data-testid="stHorizontalBlock"]:has(.st-key-workspace_profile) {
-        flex-wrap: nowrap;
-        gap: 0.35rem;
-    }
-    .st-key-workspace_mode_switch_shell [data-testid="stHorizontalBlock"]:has(.st-key-workspace_profile) > [data-testid="stColumn"] {
-        min-width: 0;
-    }
-    .st-key-workspace_mode_switch_shell [data-testid="stHorizontalBlock"]:has(.st-key-workspace_profile) > [data-testid="stColumn"]:last-child {
-        flex: 0 0 2.25rem;
-        width: 2.25rem;
     }
     .st-key-workspace_mode_switch_shell [data-testid="stSegmentedControl"] button {
         flex: 0 0 auto;
@@ -1161,32 +1158,12 @@ st.markdown(
         font-weight: 620;
         white-space: nowrap;
     }
+    .st-key-workspace_mode_switch_shell [data-testid="stSegmentedControl"] button p {
+        white-space: nowrap;
+    }
     .st-key-workspace_mode_switch_shell [data-testid="stSegmentedControl"] button[aria-pressed="true"] {
         color: #16171a;
         background: #efeff1;
-    }
-    .st-key-workspace_profile .stButton {
-        display: flex;
-        justify-content: flex-end;
-    }
-    .st-key-workspace_profile .stButton > button {
-        width: 2.25rem;
-        min-width: 2.25rem;
-        min-height: 2.25rem;
-        padding: 0;
-        border: 1px solid #dddfe3;
-        border-radius: 50%;
-        background: #f5f5f6;
-        box-shadow: none;
-        color: #4b4e56;
-    }
-    .st-key-workspace_profile .stButton > button:hover {
-        border-color: #d0d2d7;
-        background: #ececef;
-        box-shadow: none;
-    }
-    .st-key-workspace_profile .stButton > button p {
-        display: none;
     }
     [data-testid="stDialog"] .stLinkButton > a,
     [data-testid="stDialog"] .stButton > button {
@@ -6134,22 +6111,29 @@ if st.session_state.get("workspace_mode") not in workspace_options:
 if pending_workspace_mode in workspace_options:
     st.session_state.workspace_mode = pending_workspace_mode
 
+workspace_navigation_options = [*workspace_options, PROFILE_NAV_OPTION]
+workspace_navigation = st.session_state.get("workspace_navigation")
+if (
+    workspace_navigation == PROFILE_NAV_OPTION
+    or workspace_navigation not in workspace_navigation_options
+    or workspace_navigation != st.session_state.workspace_mode
+):
+    st.session_state.workspace_navigation = st.session_state.workspace_mode
+
 with st.container(key="workspace_mode_switch_shell"):
-    mode_col, profile_col = st.columns(
-        [0.93, 0.07],
-        gap=None,
-        vertical_alignment="center",
+    st.segmented_control(
+        "Workspace",
+        options=workspace_navigation_options,
+        key="workspace_navigation",
+        label_visibility="collapsed",
+        on_change=_handle_workspace_navigation_change,
+        width="content",
     )
-    with mode_col:
-        app_mode = st.segmented_control(
-            "Workspace",
-            options=workspace_options,
-            key="workspace_mode",
-            label_visibility="collapsed",
-        )
-    with profile_col:
-        with st.container(key="workspace_profile"):
-            _render_profile_settings()
+
+if st.session_state.pop("_open_profile_settings", False):
+    _profile_settings_dialog()
+
+app_mode = st.session_state.workspace_mode
 input_mode = "Strategy JSON" if app_mode == "DSL Coding" else app_mode
 
 if st.session_state.get("chart_suite_open"):
