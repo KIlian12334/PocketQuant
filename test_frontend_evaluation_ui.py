@@ -80,10 +80,12 @@ class FrontendEvaluationUiTests(unittest.TestCase):
     def test_top_workspace_switch_contains_profile_and_plan_controls(self):
         source = Path("frontend.py").read_text(encoding="utf-8")
         self.assertIn("def _render_profile_settings()", source)
-        self.assertIn('"Profile",\n        icon=":material/account_circle:"', source)
+        self.assertIn("def _profile_settings_dialog()", source)
+        self.assertIn('key="profile_menu_button"', source)
         self.assertIn('key="profile_sign_out"', source)
         self.assertIn('key="profile_refresh_subscription_status"', source)
         self.assertIn('key="workspace_profile"', source)
+        self.assertNotIn('with st.popover(\n        "Profile"', source)
 
     def test_authenticated_app_uses_the_landing_preview_visual_system(self):
         source = Path("frontend.py").read_text(encoding="utf-8")
@@ -98,7 +100,8 @@ class FrontendEvaluationUiTests(unittest.TestCase):
         ):
             self.assertIn(shared_token, source)
         self.assertIn('[data-testid="stSidebar"] > div:first-child', source)
-        self.assertIn('[data-testid="stPopover"] > button p', source)
+        self.assertIn('.st-key-workspace_profile .stButton > button p', source)
+        self.assertIn("word-break: keep-all", source)
 
 
 if __name__ == "__main__":

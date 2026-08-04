@@ -457,7 +457,12 @@ def _profile_plan_details(access_tier: str) -> tuple[str, str]:
     return "No active plan", "Inactive"
 
 
-def _render_profile_settings() -> None:
+@st.dialog(
+    "Profile settings",
+    width="small",
+    icon=":material/account_circle:",
+)
+def _profile_settings_dialog() -> None:
     access_tier = _current_access_tier()
     plan_label, plan_status = _profile_plan_details(access_tier)
     account_label = (
@@ -467,44 +472,48 @@ def _render_profile_settings() -> None:
     )
     account_email = str(st.session_state.get("auth_email", "")).strip()
 
-    with st.popover(
-        "Profile",
-        icon=":material/account_circle:",
-        help="Profile settings",
-        use_container_width=True,
-    ):
-        st.markdown("#### Profile settings")
-        st.caption("ACCOUNT")
-        st.markdown(f"**{account_label}**")
-        if account_email and account_email != account_label:
-            st.caption(account_email)
+    st.caption("ACCOUNT")
+    st.markdown(f"**{account_label}**")
+    if account_email and account_email != account_label:
+        st.caption(account_email)
 
-        st.divider()
-        st.caption("ACCESS")
-        plan_col, status_col = st.columns([0.68, 0.32], vertical_alignment="center")
-        with plan_col:
-            st.markdown(f"**{plan_label}**")
-        with status_col:
-            st.caption(plan_status)
+    st.divider()
+    st.caption("ACCESS")
+    plan_col, status_col = st.columns([0.68, 0.32], vertical_alignment="center")
+    with plan_col:
+        st.markdown(f"**{plan_label}**")
+    with status_col:
+        st.caption(plan_status)
 
-        if access_tier == billing_service.ACCESS_SUBSCRIBER:
-            _render_subscription_management()
-            if st.button(
-                "Refresh subscription status",
-                key="profile_refresh_subscription_status",
-                use_container_width=True,
-            ):
-                _current_billing_state(force=True)
-                st.rerun()
-
-        if st.session_state.get("auth_uid") and st.button(
-            "Log out",
-            key="profile_sign_out",
+    if access_tier == billing_service.ACCESS_SUBSCRIBER:
+        _render_subscription_management()
+        if st.button(
+            "Refresh subscription status",
+            key="profile_refresh_subscription_status",
             use_container_width=True,
         ):
-            _autosave_cloud_workspace()
-            _sign_out_current_user()
+            _current_billing_state(force=True)
             st.rerun()
+
+    if st.session_state.get("auth_uid") and st.button(
+        "Log out",
+        key="profile_sign_out",
+        use_container_width=True,
+    ):
+        _autosave_cloud_workspace()
+        _sign_out_current_user()
+        st.rerun()
+
+
+def _render_profile_settings() -> None:
+    if st.button(
+        "Profile",
+        key="profile_menu_button",
+        icon=":material/account_circle:",
+        help="Profile settings",
+        width="content",
+    ):
+        _profile_settings_dialog()
 
 
 def render_access_gate():
@@ -931,7 +940,9 @@ st.markdown(
     }
     .stButton > button,
     .stDownloadButton > button {
+        min-width: 0;
         min-height: 2.35rem;
+        overflow: hidden;
         border: 1px solid #e0e1e4;
         border-radius: 9px;
         background: #ffffff;
@@ -959,9 +970,20 @@ st.markdown(
         color: #111216;
     }
     .stButton > button p,
-    .stDownloadButton > button p {
+    .stDownloadButton > button p,
+    .stLinkButton > a p {
+        max-width: 100%;
+        overflow: hidden;
         color: inherit !important;
         font-weight: inherit;
+        overflow-wrap: normal;
+        text-overflow: ellipsis;
+        word-break: keep-all;
+        white-space: nowrap;
+    }
+    .stLinkButton > a {
+        min-width: 0;
+        overflow: hidden;
     }
     [data-testid="stSidebar"] .stButton > button {
         justify-content: flex-start;
@@ -1110,8 +1132,26 @@ st.markdown(
     }
     .st-key-workspace_mode_switch_shell [data-testid="stSegmentedControl"] {
         margin: 0;
+        overflow-x: auto;
+        scrollbar-width: none;
+    }
+    .st-key-workspace_mode_switch_shell [data-testid="stSegmentedControl"]::-webkit-scrollbar {
+        display: none;
+    }
+    .st-key-workspace_mode_switch_shell [data-testid="stHorizontalBlock"]:has(.st-key-workspace_profile) {
+        flex-wrap: nowrap;
+        gap: 0.35rem;
+    }
+    .st-key-workspace_mode_switch_shell [data-testid="stHorizontalBlock"]:has(.st-key-workspace_profile) > [data-testid="stColumn"] {
+        min-width: 0;
+    }
+    .st-key-workspace_mode_switch_shell [data-testid="stHorizontalBlock"]:has(.st-key-workspace_profile) > [data-testid="stColumn"]:last-child {
+        flex: 0 0 2.25rem;
+        width: 2.25rem;
     }
     .st-key-workspace_mode_switch_shell [data-testid="stSegmentedControl"] button {
+        flex: 0 0 auto;
+        min-width: max-content;
         min-height: 2.25rem;
         border: 0;
         border-radius: 8px;
@@ -1126,7 +1166,11 @@ st.markdown(
         color: #16171a;
         background: #efeff1;
     }
-    .st-key-workspace_profile [data-testid="stPopover"] > button {
+    .st-key-workspace_profile .stButton {
+        display: flex;
+        justify-content: flex-end;
+    }
+    .st-key-workspace_profile .stButton > button {
         width: 2.25rem;
         min-width: 2.25rem;
         min-height: 2.25rem;
@@ -1137,13 +1181,18 @@ st.markdown(
         box-shadow: none;
         color: #4b4e56;
     }
-    .st-key-workspace_profile [data-testid="stPopover"] > button:hover {
+    .st-key-workspace_profile .stButton > button:hover {
         border-color: #d0d2d7;
         background: #ececef;
         box-shadow: none;
     }
-    .st-key-workspace_profile [data-testid="stPopover"] > button p {
+    .st-key-workspace_profile .stButton > button p {
         display: none;
+    }
+    [data-testid="stDialog"] .stLinkButton > a,
+    [data-testid="stDialog"] .stButton > button {
+        width: 100%;
+        min-width: 0;
     }
     .st-key-chart_suite_back {
         position: fixed;
