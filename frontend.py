@@ -460,7 +460,6 @@ def _profile_plan_details(access_tier: str) -> tuple[str, str]:
 @st.dialog(
     "Profile settings",
     width="small",
-    icon=":material/account_circle:",
 )
 def _profile_settings_dialog() -> None:
     access_tier = _current_access_tier()

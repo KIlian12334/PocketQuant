@@ -82,6 +82,8 @@ class FrontendEvaluationUiTests(unittest.TestCase):
         self.assertIn("def _render_profile_settings()", source)
         self.assertIn("def _profile_settings_dialog()", source)
         self.assertIn('key="profile_menu_button"', source)
+        dialog_decorator = source.split('@st.dialog(', 1)[1].split(')', 1)[0]
+        self.assertNotIn("icon=", dialog_decorator)
         self.assertIn('key="profile_sign_out"', source)
         self.assertIn('key="profile_refresh_subscription_status"', source)
         self.assertIn('key="workspace_profile"', source)
