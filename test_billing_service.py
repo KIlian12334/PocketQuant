@@ -14,6 +14,7 @@ class FakeStripe:
             return {
                 "id": price_id,
                 "active": True,
+                "livemode": billing_service.stripe_key_is_live(),
                 "currency": "eur",
                 "unit_amount": 699,
                 "recurring": {"interval": "month"},
@@ -193,12 +194,41 @@ def test_existing_problem_subscription_cannot_create_a_duplicate(monkeypatch):
         billing_service.create_checkout_session(
             "firebase-uid-123",
             "trader@example.com",
-            {"status": "past_due", "stripe_customer_id": "cus_123"},
+            {
+                "status": "past_due",
+                "stripe_customer_id": "cus_123",
+                "stripe_price_id": "price_monthly_699",
+                "livemode": False,
+            },
         )
     except billing_service.BillingConfigurationError as exc:
         assert "Manage billing" in str(exc)
     else:
         raise AssertionError("A second Checkout Session must not be created.")
+
+
+def test_stale_sandbox_subscription_can_migrate_to_live_checkout(monkeypatch):
+    configure_billing(monkeypatch)
+    monkeypatch.setenv("STRIPE_SECRET_KEY", "sk_live_example")
+    monkeypatch.setenv("STRIPE_REQUIRE_LIVE_MODE", "true")
+    monkeypatch.setattr(billing_service, "_stripe_module", lambda: FakeStripe)
+    FakeStripe.CheckoutSession.created.clear()
+
+    url = billing_service.create_checkout_session(
+        "firebase-uid-123",
+        "trader@example.com",
+        {
+            "status": "active",
+            "stripe_customer_id": "cus_from_sandbox",
+            "stripe_price_id": "price_from_sandbox",
+            "livemode": False,
+        },
+    )
+
+    assert url.startswith("https://checkout.stripe.com/")
+    parameters = FakeStripe.CheckoutSession.created[-1]
+    assert "customer" not in parameters
+    assert parameters["customer_email"] == "trader@example.com"
 
 
 def test_managed_payments_omits_unsupported_custom_text(monkeypatch):

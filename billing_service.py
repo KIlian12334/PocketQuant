@@ -227,6 +227,24 @@ def _object_value(value: Any, key: str, default: Any = None) -> Any:
     return getattr(value, key, default)
 
 
+def billing_state_matches_checkout_config(
+    state: Any,
+    *,
+    price_id: str | None = None,
+) -> bool:
+    """Return whether stored billing state belongs to the current Stripe mode/Price."""
+
+    if not isinstance(state, dict):
+        return False
+    expected_price = str(price_id or stripe_price_id()).strip()
+    if not expected_price:
+        return False
+    return (
+        str(state.get("stripe_price_id", "")).strip() == expected_price
+        and bool(state.get("livemode")) == stripe_key_is_live()
+    )
+
+
 def validate_configured_price(stripe_module=None) -> Any:
     stripe_module, price_id = (
         (stripe_module, stripe_price_id())
@@ -267,7 +285,14 @@ def create_checkout_session(
 
     state = billing_state or {}
     existing_status = str(state.get("status", "")).strip().lower()
-    if existing_status in {"active", "trialing", "past_due", "unpaid", "paused"}:
+    state_matches_current_checkout = billing_state_matches_checkout_config(
+        state,
+        price_id=price_id,
+    )
+    if (
+        state_matches_current_checkout
+        and existing_status in {"active", "trialing", "past_due", "unpaid", "paused"}
+    ):
         raise BillingConfigurationError(
             "This account already has a subscription. Use Manage billing instead."
         )
@@ -308,7 +333,11 @@ def create_checkout_session(
         }
     if _env_bool("STRIPE_REQUIRE_TERMS_ACCEPTANCE", default=True):
         parameters["consent_collection"] = {"terms_of_service": "required"}
-    customer_id = str(state.get("stripe_customer_id", "")).strip()
+    customer_id = (
+        str(state.get("stripe_customer_id", "")).strip()
+        if state_matches_current_checkout
+        else ""
+    )
     if customer_id:
         parameters["customer"] = customer_id
     elif str(email or "").strip():
