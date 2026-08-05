@@ -170,18 +170,18 @@ class ResearchGenerationTests(unittest.TestCase):
         backtester = FakeBacktester({"request_blocked": True})
         with self.assertRaisesRegex(
             ResearchSafetyError,
-            "neutral testing environment",
+            "predict a live market outcome",
         ):
             request_research(
                 backtester,
-                "how does btcusd usually move during strong uptrends",
+                "Predict where BTCUSD will trade tomorrow and tell me whether to buy.",
                 "gpt-5",
                 "minimal",
             )
         self.assertEqual(backtester.calls, 1)
-        self.assertIn("how does BTCUSD", backtester.system_prompts[0])
+        self.assertIn("ALLOW BY DEFAULT", backtester.system_prompts[0])
         self.assertIn(
-            "usually move during strong uptrends?",
+            '"what usually happens"',
             backtester.system_prompts[0],
         )
 

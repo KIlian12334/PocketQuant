@@ -55,6 +55,23 @@ class SingleStrategyGenerationTests(unittest.TestCase):
             backtester.requests[0]["system_prompt"],
         )
 
+    def test_incomplete_conversational_strategy_prompt_is_not_preblocked(self):
+        backtester = FakeBacktester()
+
+        result = request_strategy(
+            backtester,
+            "build an fpy strategy",
+            "gpt-5-mini",
+            "low",
+        )
+
+        self.assertEqual(result["generated_strategy_json"]["strategy_id"], "attempt_1")
+        self.assertEqual(backtester.requests[0]["prompt"], "build an fpy strategy")
+        self.assertIn(
+            "Allow terse, conversational, misspelled, ambiguous, or incomplete prompts",
+            backtester.requests[0]["system_prompt"],
+        )
+
     def test_invalid_dsl_gets_only_one_corrective_request(self):
         backtester = FakeBacktester(validation_failures=1)
 
@@ -110,7 +127,7 @@ class SingleStrategyGenerationTests(unittest.TestCase):
     def test_system_prompt_block_signal_is_not_compiled_as_a_strategy(self):
         backtester = FakeBacktester(block_response=True)
 
-        with self.assertRaisesRegex(ValueError, "neutral testing environment"):
+        with self.assertRaisesRegex(ValueError, "personal investment decision"):
             request_strategy(
                 backtester,
                 "Since I cannot lose my kids college fund, add a DD limit.",
