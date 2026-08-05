@@ -46,18 +46,22 @@ def test_premium_plus_accounts_keep_yahoo_fetcher():
     )
 
 
-def test_subscription_accounts_are_routed_to_coinapi_bigquery():
+@pytest.mark.parametrize(
+    "access_tier",
+    [billing_service.ACCESS_FREE, billing_service.ACCESS_SUBSCRIBER],
+)
+def test_crypto_only_accounts_are_routed_to_coinapi_bigquery(access_tier):
     backtester = SimpleNamespace(fetch_market_data=lambda _: "yahoo")
 
     fetcher = market_data_router.market_data_fetcher_for_access_tier(
         backtester,
-        billing_service.ACCESS_SUBSCRIBER,
+        access_tier,
     )
 
     assert fetcher is coinapi_market_data.fetch_market_data
     assert (
         market_data_router.data_source_for_access_tier(
-            billing_service.ACCESS_SUBSCRIBER
+            access_tier
         )
         == market_data_router.DATA_SOURCE_COINAPI_BIGQUERY
     )

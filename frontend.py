@@ -401,6 +401,32 @@ def _current_internal_access_state(*, force: bool = False) -> dict:
     return state
 
 
+def _current_free_prompt_usage(*, force: bool = False) -> dict:
+    uid = str(st.session_state.get("auth_uid", "")).strip()
+    if not uid:
+        return billing_service.free_prompt_usage_state({})
+    loaded_at = float(st.session_state.get("_free_usage_loaded_at", 0) or 0)
+    cached = st.session_state.get("_free_prompt_usage")
+    if not force and isinstance(cached, dict) and time.time() - loaded_at < 15:
+        return cached
+    try:
+        state = billing_service.load_free_prompt_usage(uid)
+    except Exception as exc:
+        st.session_state._free_usage_error = str(exc)
+        state = {
+            "used": billing_service.FREE_NL_PROMPT_LIMIT,
+            "limit": billing_service.FREE_NL_PROMPT_LIMIT,
+            "remaining": 0,
+            "available": False,
+            "temporarily_unavailable": True,
+        }
+    else:
+        st.session_state.pop("_free_usage_error", None)
+    st.session_state._free_prompt_usage = state
+    st.session_state._free_usage_loaded_at = time.time()
+    return state
+
+
 def _current_access_tier(*, force_billing_refresh: bool = False) -> str:
     if not ACCESS_GATE_ENABLED:
         return billing_service.ACCESS_BETA
@@ -454,6 +480,9 @@ def _profile_plan_details(access_tier: str) -> tuple[str, str]:
         return "Premium+ · private beta", "Active"
     if access_tier == billing_service.ACCESS_BETA:
         return "Beta access", "Active"
+    if access_tier == billing_service.ACCESS_FREE:
+        usage = _current_free_prompt_usage()
+        return "Free preview", f"{int(usage.get('remaining', 0))}/5 prompts left"
     return "No active plan", "Inactive"
 
 
@@ -507,6 +536,12 @@ def _profile_settings_dialog() -> None:
 PROFILE_NAV_OPTION = "Profile"
 
 
+def _workspace_display_label(value: str) -> str:
+    return {
+        "DSL Coding": "Quant Script",
+    }.get(str(value), str(value))
+
+
 def _handle_workspace_navigation_change() -> None:
     """Keep Profile button-like while normal entries switch workspaces."""
 
@@ -522,18 +557,8 @@ def render_access_gate():
     if not ACCESS_GATE_ENABLED:
         return
 
-    expected_code = str(os.getenv("POCKETQUANT_ACCESS_CODE", "")).strip()
     authenticated = bool(st.session_state.get("auth_uid"))
     billing_return = str(st.query_params.get("billing", "")).strip().lower()
-    access_tier = (
-        _current_access_tier(force_billing_refresh=billing_return == "success")
-        if authenticated
-        else billing_service.ACCESS_NONE
-    )
-    if authenticated and access_tier != billing_service.ACCESS_NONE:
-        if billing_return:
-            st.query_params.clear()
-        return
 
     if not authenticated:
         auth_result = landing_page.render_login_landing(
@@ -559,153 +584,10 @@ def render_access_gate():
                 st.rerun()
         st.stop()
 
-    st.title("PocketQuant Beta")
-    st.caption("Sign in to keep chats and DSL projects available on every device.")
-    _legal_links()
-
-    identity_label = (
-        st.session_state.get("auth_display_name")
-        or st.session_state.get("auth_email")
-        or "your account"
-    )
-    st.success(f"Signed in as {identity_label}.")
-    billing_state = _current_billing_state(force=billing_return == "success")
-    if billing_return == "success":
-        st.info(
-            "Stripe is confirming the subscription. Access opens only after the "
-            "signed payment webhook reaches PocketQuant."
-        )
-    elif billing_return == "cancelled":
-        st.info("Checkout was cancelled. No payment was recorded.")
-
-    st.markdown("### Have a beta access code?")
-    if expected_code:
-        submitted_code = st.text_input(
-            "Beta access code",
-            type="password",
-            key="beta_access_code_input",
-        )
-        if st.button(
-            "Open with access code",
-            key="beta_access_code_submit",
-            use_container_width=True,
-        ):
-            if submitted_code.strip() != expected_code:
-                st.error("Invalid access code.")
-            else:
-                st.session_state.beta_access_granted = True
-                st.session_state._access_tier = billing_service.ACCESS_BETA
-                st.rerun()
-    else:
-        st.caption("No access-code entry is configured.")
-
-    st.divider()
-    st.markdown("### PocketQuant · €6.99/month")
-    if billing_service.stripe_test_mode_required():
-        st.info(
-            "Stripe-Testmodus: Es wird kein echtes Geld abgebucht. "
-            "Verwende eine Stripe-Testkarte, um den vollständigen "
-            "Subscription-Ablauf zu prüfen."
-        )
-    st.caption(
-        "Includes Natural Language, DSL Coding, Research, Education, cloud-saved "
-        "projects and crypto backtesting with CoinAPI market data. Yahoo Finance, "
-        "the Live Terminal and live deployment are not included and remain "
-        "technically blocked for subscription accounts."
-    )
-    legal_profile = legal_terms.load_legal_profile()
-    legal_ready = legal_terms.legal_profile_is_complete(legal_profile)
-    if legal_ready:
-        with st.expander(
-            "Preis, Laufzeit, Leistungsumfang und Widerruf",
-            expanded=True,
-        ):
-            st.markdown(legal_terms.precontract_markdown(legal_profile))
-        accepted_terms = st.checkbox(
-            "Ich habe die Nutzungsbedingungen und die Widerrufsbelehrung "
-            "gelesen und akzeptiere sie.",
-            key="checkout_terms_accepted",
-        )
-        requested_early_access = st.checkbox(
-            "Ich verlange ausdrücklich, dass PocketQuant mir den digitalen "
-            "Zugang bereits vor Ablauf der 14-tägigen Widerrufsfrist bereitstellt. "
-            "Mir ist bekannt, dass bei einem Widerruf ein anteiliger Betrag für "
-            "bereits erbrachte Leistungen anfallen kann.",
-            key="checkout_early_access_requested",
-        )
-    else:
-        accepted_terms = False
-        requested_early_access = False
-        st.error(
-            "Der kostenpflichtige Checkout ist gesperrt, bis die vollständigen "
-            "öffentlichen Anbieterangaben hinterlegt sind."
-        )
-    subscription_status = str(billing_state.get("status", "")).strip().lower()
-    if subscription_status:
-        st.caption(f"Stripe subscription status: `{subscription_status}`")
-
-    checkout_url = str(st.session_state.get("_billing_checkout_url", "")).strip()
-    checkout_authorized = legal_ready and accepted_terms and requested_early_access
-    if not checkout_authorized:
-        checkout_url = ""
-        st.session_state.pop("_billing_checkout_url", None)
-    if billing_service.checkout_available() and legal_ready:
-        if subscription_status in {"past_due", "unpaid", "paused", "trialing"}:
-            st.warning(
-                "This subscription needs attention. Use the Stripe billing portal; "
-                "a second subscription will not be created."
-            )
-            _render_subscription_management()
-        elif st.button(
-            (
-                "Test subscription · €6.99/month"
-                if billing_service.stripe_test_mode_required()
-                else "Subscribe for €6.99/month"
-            ),
-            type="primary",
-            key="create_stripe_checkout",
-            use_container_width=True,
-            disabled=not checkout_authorized,
-        ):
-            try:
-                checkout_url = billing_service.create_checkout_session(
-                    str(st.session_state.auth_uid),
-                    str(st.session_state.get("auth_email", "")),
-                    billing_state,
-                )
-            except Exception:
-                st.error("Stripe Checkout is temporarily unavailable.")
-            else:
-                st.session_state._billing_checkout_url = checkout_url
-        if checkout_url:
-            st.link_button(
-                "Continue securely to Stripe",
-                checkout_url,
-                use_container_width=True,
-                type="primary",
-            )
-    elif legal_ready:
-        st.info("Subscription checkout is being configured.")
-
-    action_col, account_col = st.columns(2)
-    with action_col:
-        if st.button(
-            "Refresh subscription",
-            key="refresh_subscription_status",
-            use_container_width=True,
-        ):
-            st.session_state.pop("_billing_checkout_url", None)
-            _current_billing_state(force=True)
-            st.rerun()
-    with account_col:
-        if st.button(
-            "Use another account",
-            key="beta_change_account",
-            use_container_width=True,
-        ):
-            _sign_out_current_user()
-            st.rerun()
-    st.stop()
+    _current_access_tier(force_billing_refresh=billing_return == "success")
+    if billing_return in {"success", "cancelled"}:
+        st.session_state._billing_return_notice = billing_return
+        st.query_params.clear()
 
 
 def _sign_out_current_user() -> None:
@@ -725,6 +607,10 @@ def _sign_out_current_user() -> None:
         "_internal_access_state",
         "_internal_access_state_loaded_at",
         "_internal_access_error",
+        "_free_prompt_usage",
+        "_free_usage_loaded_at",
+        "_free_usage_error",
+        "_billing_return_notice",
         "_cloud_workspace_loaded",
         "_cloud_last_saved_fingerprint",
         "_cloud_last_saved_at",
@@ -1115,6 +1001,98 @@ st.markdown(
     .pq-lab-grid {
         display: grid;
         gap: 0.8rem;
+    }
+    .pq-free-start,
+    .pq-upgrade-card {
+        position: relative;
+        overflow: hidden;
+        padding: clamp(1.15rem, 2.4vw, 1.8rem);
+        border: 1px solid #e2e4ea;
+        border-radius: 18px;
+        background:
+            radial-gradient(circle at 94% 8%, rgba(153, 99, 233, 0.13), transparent 31%),
+            radial-gradient(circle at 8% 92%, rgba(40, 191, 203, 0.11), transparent 34%),
+            #ffffff;
+        box-shadow: 0 16px 44px rgba(25, 29, 45, 0.07);
+        margin: 0.2rem 0 1rem;
+    }
+    .pq-free-kicker,
+    .pq-upgrade-kicker {
+        color: #6a6e78;
+        font-size: 0.72rem;
+        font-weight: 750;
+        letter-spacing: 0.1em;
+    }
+    .pq-free-title,
+    .pq-upgrade-title {
+        margin-top: 0.38rem;
+        color: #101114;
+        font-size: clamp(1.55rem, 3vw, 2.35rem);
+        line-height: 1.06;
+        font-weight: 760;
+        letter-spacing: -0.035em;
+    }
+    .pq-free-copy,
+    .pq-upgrade-copy {
+        max-width: 43rem;
+        margin-top: 0.65rem;
+        color: #666a73;
+        font-size: 0.98rem;
+        line-height: 1.55;
+    }
+    .pq-free-steps {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 0.65rem;
+        margin-top: 1.15rem;
+    }
+    .pq-free-steps > div {
+        display: flex;
+        gap: 0.65rem;
+        align-items: flex-start;
+        padding: 0.78rem;
+        border: 1px solid rgba(225, 226, 231, 0.9);
+        border-radius: 12px;
+        background: rgba(248, 248, 250, 0.84);
+        color: #555963;
+        font-size: 0.86rem;
+        line-height: 1.38;
+    }
+    .pq-free-steps b {
+        display: grid;
+        flex: 0 0 1.55rem;
+        width: 1.55rem;
+        height: 1.55rem;
+        place-items: center;
+        border-radius: 8px;
+        color: #ffffff;
+        background: linear-gradient(135deg, #5065f5, #9963e9);
+        font-size: 0.75rem;
+    }
+    .pq-upgrade-benefits {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.45rem;
+        margin-top: 1rem;
+    }
+    .pq-upgrade-benefits span {
+        padding: 0.38rem 0.62rem;
+        border: 1px solid #e0e2e7;
+        border-radius: 999px;
+        color: #454952;
+        background: rgba(255, 255, 255, 0.82);
+        font-size: 0.78rem;
+        font-weight: 650;
+    }
+    .pq-upgrade-note {
+        margin-top: 0.82rem;
+        color: #858892;
+        font-size: 0.76rem;
+    }
+    @media (max-width: 720px) {
+        .pq-free-steps {
+            grid-template-columns: 1fr;
+        }
     }
     .st-key-workspace_mode_switch_shell {
         position: fixed;
@@ -4091,7 +4069,7 @@ def render_dsl_copilot(current_code: str):
     with st.container(border=True):
         input_widget_key = f"dsl_copilot_input_widget_{st.session_state.dsl_copilot_input_version}"
 
-        st.subheader("DSL Copilot")
+        st.subheader("Quant Script Assistant")
         st.caption("Ask for any change.")
 
         header_left, header_right = st.columns([1.15, 0.85])
@@ -4691,45 +4669,255 @@ def render_saved_backtest_summary(summary: dict) -> None:
     )
 
 
+def _queue_natural_language_prompt(prompt: str) -> None:
+    cleaned = str(prompt or "").strip()
+    if not cleaned:
+        return
+    st.session_state.user_prompt_text = build_nl_chat_prompt(cleaned)
+    st.session_state.pending_nl_chat_message = cleaned
+    append_nl_chat_message("user", cleaned)
+    st.rerun()
+
+
+def _render_beta_access_code(*, key_prefix: str) -> None:
+    expected_code = str(os.getenv("POCKETQUANT_ACCESS_CODE", "")).strip()
+    if not expected_code:
+        return
+    with st.expander("I have an access code", expanded=False):
+        submitted_code = st.text_input(
+            "Access code",
+            type="password",
+            key=f"{key_prefix}_access_code_input",
+        )
+        if st.button(
+            "Use access code",
+            key=f"{key_prefix}_access_code_submit",
+            use_container_width=True,
+        ):
+            if submitted_code.strip() != expected_code:
+                st.error("That access code is not valid.")
+            else:
+                st.session_state.beta_access_granted = True
+                st.session_state._access_tier = billing_service.ACCESS_BETA
+                st.rerun()
+
+
+def _render_upgrade_offer(*, key_prefix: str, exhausted: bool) -> None:
+    notice = str(st.session_state.pop("_billing_return_notice", "")).strip()
+    if notice == "success":
+        st.info(
+            "Payment received. PocketQuant is confirming your access; refresh below "
+            "if the full workspace does not open within a few seconds."
+        )
+    elif notice == "cancelled":
+        st.info("Checkout was closed. Nothing was charged.")
+
+    headline = "Keep testing every idea" if exhausted else "Unlock the full workspace"
+    introduction = (
+        "Your five free prompts are complete. Your chats and results stay saved."
+        if exhausted
+        else "Continue whenever you are ready—your free prompts do not expire."
+    )
+    st.markdown(
+        f"""
+        <div class="pq-upgrade-card">
+          <div class="pq-upgrade-kicker">POCKETQUANT · €6.99 / MONTH</div>
+          <div class="pq-upgrade-title">{headline}</div>
+          <div class="pq-upgrade-copy">{introduction}</div>
+          <div class="pq-upgrade-benefits">
+            <span>Unlimited idea tests</span><span>Quant Script</span>
+            <span>Research</span><span>Education</span><span>Cloud save</span>
+          </div>
+          <div class="pq-upgrade-note">Cancel monthly. Live trading is not included.</div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+    st.caption(
+        "AI turns your words into fixed rules. PocketQuant then tests those rules "
+        "against historical prices. The saved rules are called Quant Script—your "
+        "result is calculated, not simply written by a chatbot."
+    )
+
+    billing_state = _current_billing_state()
+    subscription_status = str(billing_state.get("status", "")).strip().lower()
+    legal_profile = legal_terms.load_legal_profile()
+    legal_ready = legal_terms.legal_profile_is_complete(legal_profile)
+    accepted_terms = False
+    requested_early_access = False
+    if legal_ready:
+        with st.expander("Price, terms and cancellation", expanded=False):
+            st.markdown(legal_terms.precontract_markdown(legal_profile))
+            accepted_terms = st.checkbox(
+                "Ich habe die Nutzungsbedingungen und die Widerrufsbelehrung "
+                "gelesen und akzeptiere sie.",
+                key=f"{key_prefix}_terms_accepted",
+            )
+            requested_early_access = st.checkbox(
+                "Ich verlange ausdrücklich, dass PocketQuant mir den digitalen "
+                "Zugang bereits vor Ablauf der 14-tägigen Widerrufsfrist bereitstellt. "
+                "Mir ist bekannt, dass bei einem Widerruf ein anteiliger Betrag für "
+                "bereits erbrachte Leistungen anfallen kann.",
+                key=f"{key_prefix}_early_access_requested",
+            )
+    else:
+        st.error("Checkout is temporarily unavailable.")
+
+    checkout_url = str(st.session_state.get("_billing_checkout_url", "")).strip()
+    checkout_authorized = legal_ready and accepted_terms and requested_early_access
+    if not checkout_authorized:
+        checkout_url = ""
+        st.session_state.pop("_billing_checkout_url", None)
+
+    if billing_service.checkout_available() and legal_ready:
+        if subscription_status in {"past_due", "unpaid", "paused", "trialing"}:
+            st.warning("Your subscription needs attention before access can continue.")
+            _render_subscription_management()
+        elif st.button(
+            (
+                "Start test subscription · €6.99/month"
+                if billing_service.stripe_test_mode_required()
+                else "Continue with PocketQuant · €6.99/month"
+            ),
+            type="primary",
+            key=f"{key_prefix}_create_checkout",
+            use_container_width=True,
+            disabled=not checkout_authorized,
+        ):
+            try:
+                checkout_url = billing_service.create_checkout_session(
+                    str(st.session_state.auth_uid),
+                    str(st.session_state.get("auth_email", "")),
+                    billing_state,
+                )
+            except Exception:
+                st.error("Secure checkout is temporarily unavailable.")
+            else:
+                st.session_state._billing_checkout_url = checkout_url
+        if checkout_url:
+            st.link_button(
+                "Continue securely to Stripe",
+                checkout_url,
+                use_container_width=True,
+                type="primary",
+            )
+
+    if st.button(
+        "Refresh access",
+        key=f"{key_prefix}_refresh_subscription",
+        use_container_width=True,
+    ):
+        st.session_state.pop("_billing_checkout_url", None)
+        _current_billing_state(force=True)
+        _current_access_tier(force_billing_refresh=True)
+        st.rerun()
+    _render_beta_access_code(key_prefix=key_prefix)
+
+
+def _render_free_start_guide(chat: dict, usage: dict) -> None:
+    remaining = int(usage.get("remaining", 0) or 0)
+    used = int(usage.get("used", 0) or 0)
+    has_messages = bool(chat.get("messages"))
+
+    if not has_messages:
+        st.markdown(
+            """
+            <div class="pq-free-start">
+              <div class="pq-free-kicker">YOUR FIRST BACKTEST · ABOUT 60 SECONDS</div>
+              <div class="pq-free-title">Start with one idea.</div>
+              <div class="pq-free-copy">Describe a rule you could recognize on a chart. PocketQuant turns it into fixed instructions, tests it on historical prices and shows what happened.</div>
+              <div class="pq-free-steps">
+                <div><b>1</b><span>Choose an example or write your own idea.</span></div>
+                <div><b>2</b><span>PocketQuant runs the historical test.</span></div>
+                <div><b>3</b><span>See the result and every simulated trade.</span></div>
+              </div>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+        st.markdown("**Try an example**")
+        examples = (
+            (
+                "RSI recovery",
+                "Historically simulate BTC-USD on 1-hour candles. Enter long when RSI 14 crosses back above 30 after being below 30, exit when RSI crosses above 50, and use a 4% simulated stop.",
+            ),
+            (
+                "Moving-average cross",
+                "Historically simulate BTC-USD on 1-hour candles. Enter long when the 20-period moving average crosses above the 50-period moving average, exit on the opposite cross, and use a 4% simulated stop.",
+            ),
+            (
+                "Momentum pullback",
+                "Historically simulate BTC-USD on 1-hour candles. Enter long when price is above its 100-period moving average and RSI 14 crosses above 45 after being below 40. Exit when RSI crosses below 45 and use a 5% simulated stop.",
+            ),
+        )
+        example_columns = st.columns(len(examples))
+        for column, (label, prompt) in zip(example_columns, examples):
+            with column:
+                if st.button(
+                    label,
+                    key=f"free_example_{label.lower().replace('-', '_').replace(' ', '_')}",
+                    use_container_width=True,
+                ):
+                    _queue_natural_language_prompt(prompt)
+
+    progress_value = min(1.0, max(0.0, used / billing_service.FREE_NL_PROMPT_LIMIT))
+    st.progress(
+        progress_value,
+        text=f"{remaining} of 5 free prompts remaining",
+    )
+    if has_messages and remaining > 0:
+        st.caption(
+            "Refine the result or try another idea. Each message that starts a new "
+            "historical test uses one prompt."
+        )
+
+
 def render_natural_language_chat_workspace():
     chat = _active_nl_chat()
 
-    with st.container(key="nl_chat_model_bar"):
-        model_col, evaluation_col = st.columns(2, gap="small")
-        with model_col:
-            with st.popover("Model settings", use_container_width=True):
-                selected_model = st.selectbox(
-                    "Model",
-                    options=list(LLM_MODEL_OPTIONS.keys()),
-                    key="selected_llm_model",
-                )
-                st.caption(LLM_MODEL_OPTIONS[selected_model])
-                selected_reasoning_effort = st.selectbox(
-                    "Reasoning",
-                    options=list(REASONING_EFFORT_OPTIONS.keys()),
-                    key="selected_reasoning_effort",
-                )
-                st.caption(REASONING_EFFORT_OPTIONS[selected_reasoning_effort])
-                st.selectbox(
-                    "Capabilities",
-                    options=list(CAPABILITY_MODE_LABELS),
-                    format_func=lambda value: CAPABILITY_MODE_LABELS[value],
-                    key="strategy_capability_mode",
-                    help=(
-                        "Normal keeps the current compact prompt. Advanced functions adds "
-                        "causal price-action features. Portfolio mode also enables books, "
-                        "order ladders, runtime exposure measurements, and coordinated "
-                        "multi-asset execution."
-                    ),
-                )
-                memory_count = len(_strategy_memory_items())
-                st.caption(f"Memory: {memory_count}/{MAX_STRATEGY_ITERATION_MEMORY}")
-                if st.button("Clear Memory", use_container_width=True, key="clear_nl_chat_memory"):
-                    clear_strategy_iteration_memory()
-                    st.rerun()
-        with evaluation_col:
-            with st.popover("Data & calibration", use_container_width=True):
-                render_evaluation_controls("nl")
+    access_tier = _current_access_tier()
+    free_preview = access_tier == billing_service.ACCESS_FREE
+    usage = _current_free_prompt_usage() if free_preview else {}
+    if free_preview:
+        _render_free_start_guide(chat, usage)
+
+    if not free_preview:
+        with st.container(key="nl_chat_model_bar"):
+            model_col, evaluation_col = st.columns(2, gap="small")
+            with model_col:
+                with st.popover("Model settings", use_container_width=True):
+                    selected_model = st.selectbox(
+                        "Model",
+                        options=list(LLM_MODEL_OPTIONS.keys()),
+                        key="selected_llm_model",
+                    )
+                    st.caption(LLM_MODEL_OPTIONS[selected_model])
+                    selected_reasoning_effort = st.selectbox(
+                        "Reasoning",
+                        options=list(REASONING_EFFORT_OPTIONS.keys()),
+                        key="selected_reasoning_effort",
+                    )
+                    st.caption(REASONING_EFFORT_OPTIONS[selected_reasoning_effort])
+                    st.selectbox(
+                        "Capabilities",
+                        options=list(CAPABILITY_MODE_LABELS),
+                        format_func=lambda value: CAPABILITY_MODE_LABELS[value],
+                        key="strategy_capability_mode",
+                        help=(
+                            "Normal keeps the current compact prompt. Advanced functions adds "
+                            "causal price-action features. Portfolio mode also enables books, "
+                            "order ladders, runtime exposure measurements, and coordinated "
+                            "multi-asset execution."
+                        ),
+                    )
+                    memory_count = len(_strategy_memory_items())
+                    st.caption(f"Memory: {memory_count}/{MAX_STRATEGY_ITERATION_MEMORY}")
+                    if st.button("Clear Memory", use_container_width=True, key="clear_nl_chat_memory"):
+                        clear_strategy_iteration_memory()
+                        st.rerun()
+            with evaluation_col:
+                with st.popover("Data & calibration", use_container_width=True):
+                    render_evaluation_controls("nl")
 
     with st.container(
         key=f"nl_chat_history_{chat['id']}",
@@ -4739,7 +4927,9 @@ def render_natural_language_chat_workspace():
         if not messages:
             with st.chat_message("assistant", avatar=ai_chat_avatar()):
                 st.markdown(
-                    "Describe a trading idea. I will compile it into strategy JSON, run the backtest, and show the result."
+                    "Tell me a rule you could recognize on a chart. I will turn it "
+                    "into fixed instructions, test it on historical prices and show "
+                    "you what happened."
                 )
 
         has_message_backtests = False
@@ -4753,8 +4943,12 @@ def render_natural_language_chat_workspace():
                 strategy_json = message.get("strategy_json")
                 message_backtest_state = message.get("backtest_state")
                 saved_backtest_summary = message.get("backtest_summary")
-                if isinstance(strategy_json, dict) and not isinstance(message_backtest_state, dict):
-                    with st.expander("Strategy DSL", expanded=False):
+                if (
+                    not free_preview
+                    and isinstance(strategy_json, dict)
+                    and not isinstance(message_backtest_state, dict)
+                ):
+                    with st.expander("Quant Script", expanded=False):
                         st.code(pretty_json(strategy_json), language="json")
                 if isinstance(message_backtest_state, dict):
                     has_message_backtests = True
@@ -4766,17 +4960,23 @@ def render_natural_language_chat_workspace():
         if chat_backtest_state is not None and not has_message_backtests:
             render_backtest_results(chat_backtest_state, chat_mode=True)
 
-    prompt = st.chat_input(
-        "Describe or refine a trading strategy",
-        key=f"nl_chat_input_{chat['id']}",
-    )
-    if prompt:
-        prompt = str(prompt).strip()
+    remaining = int(usage.get("remaining", 0) or 0) if free_preview else 1
+    temporarily_unavailable = bool(usage.get("temporarily_unavailable"))
+    if free_preview and remaining > 0:
+        with st.expander("Unlock the full workspace · €6.99/month", expanded=False):
+            _render_upgrade_offer(key_prefix="free_nl_early", exhausted=False)
+    if not free_preview or remaining > 0:
+        prompt = st.chat_input(
+            "Describe your idea in one or two sentences",
+            key=f"nl_chat_input_{chat['id']}",
+        )
         if prompt:
-            st.session_state.user_prompt_text = build_nl_chat_prompt(prompt)
-            st.session_state.pending_nl_chat_message = prompt
-            append_nl_chat_message("user", prompt)
-            st.rerun()
+            _queue_natural_language_prompt(prompt)
+    elif temporarily_unavailable:
+        st.warning("Free prompts are temporarily unavailable. Please try again shortly.")
+
+    if free_preview and remaining <= 0 and not temporarily_unavailable:
+        _render_upgrade_offer(key_prefix="free_nl", exhausted=True)
 
 
 def render_result_review_panel(run_id: str) -> bool:
@@ -4990,7 +5190,7 @@ def render_backtest_results(backtest_state: dict, *, chat_mode: bool = False):
     window_evaluation = evaluation.get("headline_period") == "selected_test_window"
     headline_label = "Selected test window" if window_evaluation else "Full history"
     run_id = str(backtest_state.get("run_id", "latest"))
-    source_mode = "Natural Language" if input_mode == "Natural Language" else "Strategy JSON"
+    source_mode = "Natural Language" if input_mode == "Natural Language" else "Quant Script"
     backtester = load_backtester_module()
     signal_diagnostics = build_signal_diagnostics(all_data_df, trades_df)
 
@@ -5014,14 +5214,15 @@ def render_backtest_results(backtest_state: dict, *, chat_mode: bool = False):
         "and are not investment advice."
     )
 
-    with st.expander("View Strategy DSL", expanded=False):
-        st.caption("This JSON is the executable strategy contract used by the backtester.")
-        st.code(pretty_json(strategy), language="json")
-        if window_evaluation:
-            st.caption(
-                "Adaptive calibration and the selected test window are experiment settings, "
-                "not strategy logic, so they are intentionally kept outside this DSL."
-            )
+    if _current_access_tier() != billing_service.ACCESS_FREE:
+        with st.expander("View Quant Script", expanded=False):
+            st.caption("These are the fixed rules PocketQuant used for this historical test.")
+            st.code(pretty_json(strategy), language="json")
+            if window_evaluation:
+                st.caption(
+                    "Adaptive calibration and the selected test window are experiment settings, "
+                    "not strategy logic, so they are intentionally kept outside Quant Script."
+                )
 
     metric_shell = st.container(border=True)
     with metric_shell:
@@ -6012,7 +6213,7 @@ def render_education_workspace():
     with title_col:
         st.markdown("<div class='pq-section-title'>PocketQuant Education</div>", unsafe_allow_html=True)
         st.markdown(
-            "<div class='pq-section-subtitle'>Start in one minute, learn the complete DSL, then use every registered feature and portfolio-state function deliberately.</div>",
+            "<div class='pq-section-subtitle'>Start in one minute, learn Quant Script, then use every registered feature and portfolio-state function deliberately.</div>",
             unsafe_allow_html=True,
         )
     st.warning(
@@ -6059,7 +6260,7 @@ def render_education_workspace():
         st.header(chapter["title"])
         st.markdown(chapter["lesson"])
         if chapter.get("dsl_example"):
-            with st.expander("Copy the deterministic DSL strategy", expanded=False):
+            with st.expander("Copy the deterministic Quant Script", expanded=False):
                 st.code(chapter["dsl_example"], language="json")
         st.info(f"Key idea: {chapter['takeaway']}")
 
@@ -6124,7 +6325,9 @@ workspace_options = billing_service.workspace_options_for_access_tier(
     _current_access_tier()
 )
 if st.session_state.get("workspace_mode") not in workspace_options:
-    st.session_state.workspace_mode = "DSL Coding"
+    st.session_state.workspace_mode = (
+        workspace_options[0] if workspace_options else "Natural Language"
+    )
 if pending_workspace_mode in workspace_options:
     st.session_state.workspace_mode = pending_workspace_mode
 
@@ -6141,6 +6344,7 @@ with st.container(key="workspace_mode_switch_shell"):
     st.segmented_control(
         "Workspace",
         options=workspace_navigation_options,
+        format_func=_workspace_display_label,
         key="workspace_navigation",
         label_visibility="collapsed",
         on_change=_handle_workspace_navigation_change,
@@ -6198,6 +6402,10 @@ with st.sidebar:
         elif access_tier == billing_service.ACCESS_BETA:
             st.caption("Plan: **Beta access**")
             st.caption("Market data: **Yahoo Finance available**")
+        elif access_tier == billing_service.ACCESS_FREE:
+            usage = _current_free_prompt_usage()
+            st.caption("Plan: **Free preview**")
+            st.caption(f"Prompts remaining: **{int(usage.get('remaining', 0))}/5**")
 
         if st.button("Sign out", key="sidebar_sign_out", use_container_width=True):
             _autosave_cloud_workspace()
@@ -6227,7 +6435,7 @@ with st.sidebar:
                 st.session_state.education_scroll_to_top = True
                 st.rerun()
         with quick_dsl:
-            if st.button("DSL · 20 min", key="education_quick_dsl", use_container_width=True):
+            if st.button("Quant Script · 20 min", key="education_quick_dsl", use_container_width=True):
                 st.session_state.pending_education_chapter_id = "dsl_twenty_minutes"
                 st.session_state.education_scroll_to_top = True
                 st.rerun()
@@ -6236,7 +6444,7 @@ with st.sidebar:
         for legend_column, role, label in zip(
             legend_columns,
             ("ai", "code", "human"),
-            ("AI help", "DSL", "Human"),
+            ("AI help", "Quant Script", "Human"),
         ):
             with legend_column:
                 icon_path = _education_role_icon(role)
@@ -6306,7 +6514,7 @@ with st.sidebar:
                     st.session_state.pop(f"education_feedback_{education_chapter['id']}", None)
                 st.rerun()
     elif app_mode == "DSL Coding":
-        st.markdown("## Code Projects")
+        st.markdown("## Quant Script Projects")
         if st.button("New Project", key="dsl_new_project", use_container_width=True):
             create_dsl_project()
             st.rerun()
@@ -6459,16 +6667,49 @@ elif retry_button:
 
 
 if action is not None:
-    status = st.status("Running backtest...", expanded=False)
+    effective_input_mode = input_mode if action == "run" else "Natural Language"
+    free_request = (
+        effective_input_mode == "Natural Language"
+        and _current_access_tier() == billing_service.ACCESS_FREE
+    )
+    if free_request:
+        try:
+            claimed_usage = billing_service.claim_free_nl_prompt(
+                str(st.session_state.get("auth_uid", ""))
+            )
+        except Exception:
+            st.session_state.pending_result_review_retry = False
+            st.session_state.pending_nl_chat_message = ""
+            append_nl_chat_message(
+                "assistant",
+                "Free prompts are temporarily unavailable. Your idea was not sent; "
+                "please try again shortly.",
+            )
+            st.rerun()
+        st.session_state._free_prompt_usage = claimed_usage
+        st.session_state._free_usage_loaded_at = time.time()
+        if not bool(claimed_usage.get("allowed")):
+            st.session_state.pending_result_review_retry = False
+            st.session_state.pending_nl_chat_message = ""
+            append_nl_chat_message(
+                "assistant",
+                "Your five free prompts are complete. Your chats and results remain "
+                "saved, and you can continue by unlocking the full workspace below.",
+            )
+            st.rerun()
+
+    status = st.status(
+        "Turning your idea into a backtest..." if free_request else "Running backtest...",
+        expanded=False,
+    )
     generated_strategy: dict | None = None
     backtest_result: dict | None = None
-    effective_input_mode = input_mode if action == "run" else "Natural Language"
 
     try:
         was_result_review_retry = bool(st.session_state.get("pending_result_review_retry"))
         st.session_state.pending_result_review_retry = False
         st.session_state.pending_nl_chat_message = ""
-        status.write("Loading backtester module.")
+        status.write("Reading your idea." if free_request else "Loading backtester module.")
         backtester = load_backtester_module()
 
         if effective_input_mode == "Strategy JSON":
@@ -6480,15 +6721,34 @@ if action is not None:
                 "raw_response_text": serialize_payload_for_display(strategy_payload),
             }
         else:
-            selected_model = st.session_state.selected_llm_model
-            selected_reasoning_effort = st.session_state.selected_reasoning_effort
-            capability_mode = str(
-                st.session_state.get("strategy_capability_mode", CAPABILITY_NORMAL)
+            selected_model = (
+                DEFAULT_LLM_MODEL
+                if free_request
+                else st.session_state.selected_llm_model
+            )
+            selected_reasoning_effort = (
+                DEFAULT_REASONING_EFFORT
+                if free_request
+                else st.session_state.selected_reasoning_effort
+            )
+            capability_mode = (
+                CAPABILITY_ADVANCED
+                if free_request
+                else str(
+                    st.session_state.get(
+                        "strategy_capability_mode",
+                        CAPABILITY_NORMAL,
+                    )
+                )
             )
             if action == "retry":
                 status.write(
-                    "Regenerating the strategy from feedback with OpenAI "
-                    f"using {selected_model} ({selected_reasoning_effort})."
+                    "Applying your change to the fixed rules."
+                    if free_request
+                    else (
+                        "Regenerating the strategy from feedback with OpenAI "
+                        f"using {selected_model} ({selected_reasoning_effort})."
+                    )
                 )
                 if was_result_review_retry:
                     review_text = st.session_state.retry_feedback_text
@@ -6505,8 +6765,12 @@ if action is not None:
                     )
             else:
                 status.write(
-                    "Generating one strategy from natural language with OpenAI "
-                    f"using {selected_model} ({selected_reasoning_effort})."
+                    "Turning your idea into fixed rules."
+                    if free_request
+                    else (
+                        "Generating one strategy from natural language with OpenAI "
+                        f"using {selected_model} ({selected_reasoning_effort})."
+                    )
                 )
                 prompt_to_send = user_prompt
             generated_strategy = request_strategy(
@@ -6521,16 +6785,24 @@ if action is not None:
             raise RuntimeError("Strategy generation did not return a result.")
 
         strategy_payload = generated_strategy["generated_strategy_json"]
-        evaluation_config = current_evaluation_config()
+        evaluation_config = (
+            normalize_evaluation_config()
+            if free_request
+            else current_evaluation_config()
+        )
         calibration_text = (
             f"first {evaluation_config['calibration_percent']}% calibration"
             if evaluation_config["calibration_enabled"]
             else "calibration disabled"
         )
         status.write(
-            "Fetching and compiling full history, then simulating the selected "
-            f"{evaluation_config['test_start_percent']}%–"
-            f"{evaluation_config['test_end_percent']}% window ({calibration_text})."
+            "Testing the rules on historical prices."
+            if free_request
+            else (
+                "Fetching and compiling full history, then simulating the selected "
+                f"{evaluation_config['test_start_percent']}%–"
+                f"{evaluation_config['test_end_percent']}% window ({calibration_text})."
+            )
         )
         backtest_result = run_strategy_backtest(
             backtester,

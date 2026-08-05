@@ -113,6 +113,24 @@ class FrontendEvaluationUiTests(unittest.TestCase):
         self.assertIn("background: transparent", source)
         self.assertIn("word-break: keep-all", source)
 
+    def test_free_preview_is_guided_and_quant_script_branded(self):
+        source = Path("frontend.py").read_text(encoding="utf-8")
+        for expected_text in (
+            "YOUR FIRST BACKTEST · ABOUT 60 SECONDS",
+            "Start with one idea.",
+            "Try an example",
+            "of 5 free prompts remaining",
+            "Quant Script · 20 min",
+            "View Quant Script",
+            "claim_free_nl_prompt",
+        ):
+            self.assertIn(expected_text, source)
+        self.assertIn(
+            '"DSL Coding": "Quant Script"',
+            source,
+        )
+        self.assertNotIn('st.markdown("## PocketQuant Beta")', source)
+
 
 if __name__ == "__main__":
     unittest.main()

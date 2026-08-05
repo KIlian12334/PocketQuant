@@ -24,7 +24,10 @@ def data_source_for_access_tier(access_tier: str) -> str:
         billing_service.ACCESS_PREMIUM_PLUS,
     }:
         return DATA_SOURCE_YAHOO
-    if tier == billing_service.ACCESS_SUBSCRIBER:
+    if tier in {
+        billing_service.ACCESS_FREE,
+        billing_service.ACCESS_SUBSCRIBER,
+    }:
         return DATA_SOURCE_COINAPI_BIGQUERY
     raise MarketDataAccessError("This account does not have market-data access.")
 

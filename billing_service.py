@@ -16,12 +16,15 @@ import cloud_persistence
 STRIPE_API_VERSION = "2026-06-24.dahlia"
 BILLING_DOCUMENT = "subscription"
 INTERNAL_ACCESS_DOCUMENT = "access"
+FREE_USAGE_DOCUMENT = "free_nl_prompts"
 WEBHOOK_EVENT_COLLECTION = "pocketquant_stripe_webhook_events"
 PAID_ACCESS_STATUS = "active"
 ACCESS_NONE = "none"
+ACCESS_FREE = "free"
 ACCESS_BETA = "beta"
 ACCESS_SUBSCRIBER = "subscriber"
 ACCESS_PREMIUM_PLUS = "premium_plus"
+FREE_NL_PROMPT_LIMIT = 5
 EXPECTED_CURRENCY = "eur"
 EXPECTED_UNIT_AMOUNT = 699
 EXPECTED_INTERVAL = "month"
@@ -136,6 +139,17 @@ def _internal_access_reference(uid: str, client=None):
     return profile_ref.collection("entitlements").document(INTERNAL_ACCESS_DOCUMENT)
 
 
+def _free_usage_reference(uid: str, client=None):
+    """Return the account-bound free Natural Language usage document."""
+
+    client = client or cloud_persistence._firestore_client()
+    profile_id = cloud_persistence.profile_document_id_from_uid(uid)
+    profile_ref = client.collection(cloud_persistence.PROFILE_COLLECTION).document(
+        profile_id
+    )
+    return profile_ref.collection("usage").document(FREE_USAGE_DOCUMENT)
+
+
 def load_billing_state(uid: str, client=None) -> dict[str, Any]:
     if not str(uid or "").strip():
         return {}
@@ -150,6 +164,70 @@ def load_internal_access_state(uid: str, client=None) -> dict[str, Any]:
         return {}
     snapshot = _internal_access_reference(uid, client=client).get()
     return snapshot.to_dict() or {} if snapshot.exists else {}
+
+
+def free_prompt_usage_state(state: Any) -> dict[str, int | bool]:
+    """Normalize persisted free usage into a small UI-safe state object."""
+
+    raw_used = state.get("used", 0) if isinstance(state, dict) else 0
+    try:
+        used = int(raw_used)
+    except (TypeError, ValueError):
+        used = 0
+    used = max(0, used)
+    remaining = max(0, FREE_NL_PROMPT_LIMIT - used)
+    return {
+        "used": used,
+        "limit": FREE_NL_PROMPT_LIMIT,
+        "remaining": remaining,
+        "available": remaining > 0,
+    }
+
+
+def load_free_prompt_usage(uid: str, client=None) -> dict[str, int | bool]:
+    if not str(uid or "").strip():
+        return free_prompt_usage_state({})
+    snapshot = _free_usage_reference(uid, client=client).get()
+    state = snapshot.to_dict() or {} if snapshot.exists else {}
+    return free_prompt_usage_state(state)
+
+
+def claim_free_nl_prompt(uid: str, client=None) -> dict[str, int | bool]:
+    """Atomically consume one free prompt, returning allowed=False when exhausted."""
+
+    from google.cloud import firestore
+
+    normalized_uid = str(uid or "").strip()
+    if not normalized_uid:
+        raise ValueError("A verified Firebase user is required.")
+    client = client or cloud_persistence._firestore_client()
+    usage_ref = _free_usage_reference(normalized_uid, client=client)
+    transaction = client.transaction()
+
+    @firestore.transactional
+    def commit(transaction):
+        snapshot = usage_ref.get(transaction=transaction)
+        current = snapshot.to_dict() or {} if snapshot.exists else {}
+        usage = free_prompt_usage_state(current)
+        if not usage["available"]:
+            return {**usage, "allowed": False}
+
+        used = int(usage["used"]) + 1
+        updated = free_prompt_usage_state({"used": used})
+        transaction.set(
+            usage_ref,
+            {
+                "used": used,
+                "limit": FREE_NL_PROMPT_LIMIT,
+                "updated_at": datetime.now(timezone.utc).isoformat(
+                    timespec="seconds"
+                ),
+            },
+            merge=True,
+        )
+        return {**updated, "allowed": True}
+
+    return commit(transaction)
 
 
 def internal_access_tier(state: Any) -> str:
@@ -189,7 +267,7 @@ def resolve_access_tier(
         return ACCESS_BETA
     if paid_subscription_is_active(billing_state):
         return ACCESS_SUBSCRIBER
-    return ACCESS_NONE
+    return ACCESS_FREE
 
 
 def can_access_live_terminal(access_tier: str) -> bool:
@@ -199,6 +277,10 @@ def can_access_live_terminal(access_tier: str) -> bool:
 
 
 def workspace_options_for_access_tier(access_tier: str) -> list[str]:
+    if str(access_tier) == ACCESS_NONE:
+        return []
+    if str(access_tier) == ACCESS_FREE:
+        return ["Natural Language"]
     options = list(NON_LIVE_WORKSPACES)
     if can_access_live_terminal(access_tier):
         options.insert(3, "Live Terminal")

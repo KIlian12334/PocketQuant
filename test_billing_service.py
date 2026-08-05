@@ -89,6 +89,80 @@ def test_active_premium_plus_grant_has_private_beta_access(monkeypatch):
     assert "Live Terminal" in billing_service.workspace_options_for_access_tier(tier)
 
 
+def test_authenticated_account_without_entitlement_gets_nl_only_free_access(monkeypatch):
+    configure_billing(monkeypatch)
+
+    tier = billing_service.resolve_access_tier(
+        beta_access_granted=False,
+        billing_state={},
+        internal_access_state={},
+    )
+
+    assert tier == billing_service.ACCESS_FREE
+    assert billing_service.workspace_options_for_access_tier(tier) == [
+        "Natural Language"
+    ]
+    assert billing_service.can_access_live_terminal(tier) is False
+
+
+def test_free_prompt_usage_is_bounded_and_defensive():
+    assert billing_service.free_prompt_usage_state({}) == {
+        "used": 0,
+        "limit": 5,
+        "remaining": 5,
+        "available": True,
+    }
+    assert billing_service.free_prompt_usage_state({"used": 3})["remaining"] == 2
+    exhausted = billing_service.free_prompt_usage_state({"used": 100})
+    assert exhausted["used"] == 100
+    assert exhausted["remaining"] == 0
+    assert exhausted["available"] is False
+    assert billing_service.free_prompt_usage_state({"used": "invalid"})["used"] == 0
+
+
+def test_free_prompt_claim_stops_atomically_at_five(monkeypatch):
+    from google.cloud import firestore
+
+    class Snapshot:
+        def __init__(self, state):
+            self.exists = bool(state)
+            self._state = state
+
+        def to_dict(self):
+            return dict(self._state)
+
+    class Reference:
+        def __init__(self):
+            self.state = {}
+
+        def get(self, transaction=None):
+            return Snapshot(self.state)
+
+    class Transaction:
+        def set(self, reference, payload, merge=False):
+            if not merge:
+                reference.state = {}
+            reference.state.update(payload)
+
+    reference = Reference()
+    client = SimpleNamespace(transaction=lambda: Transaction())
+    monkeypatch.setattr(firestore, "transactional", lambda function: function)
+    monkeypatch.setattr(
+        billing_service,
+        "_free_usage_reference",
+        lambda uid, client=None: reference,
+    )
+
+    claims = [
+        billing_service.claim_free_nl_prompt("firebase-user", client=client)
+        for _ in range(6)
+    ]
+
+    assert [claim["allowed"] for claim in claims] == [True] * 5 + [False]
+    assert claims[-1]["used"] == 5
+    assert claims[-1]["remaining"] == 0
+
+
 def test_inactive_or_unknown_internal_grants_are_denied():
     for state in (
         {},
