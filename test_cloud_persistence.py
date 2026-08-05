@@ -19,6 +19,11 @@ def test_compact_workspace_keeps_reconstructable_state_without_large_frames():
             {
                 "id": "chat-1",
                 "title": "RSI test",
+                "preview_tutorial": {
+                    "asset": "BTC-USD",
+                    "strategy": "rsi",
+                    "stage": "first_complete",
+                },
                 "messages": [
                     {
                         "role": "assistant",
@@ -66,6 +71,11 @@ def test_compact_workspace_keeps_reconstructable_state_without_large_frames():
     saved_message = workspace["nl_chats"][0]["messages"][0]
     assert saved_message["backtest_summary"]["run_id"] == "run-1"
     assert "compiled_df" not in saved_message["backtest_summary"]
+    assert workspace["nl_chats"][0]["preview_tutorial"] == {
+        "asset": "BTC-USD",
+        "strategy": "rsi",
+        "stage": "first_complete",
+    }
     research_result = workspace["research_chats"][0]["messages"][0]["research_result"]
     assert research_result["studies"] == []
     assert workspace["dsl_projects"][0]["code"] == '{"strategy_id":"trend"}'

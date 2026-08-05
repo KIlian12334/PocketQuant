@@ -117,14 +117,28 @@ class FrontendEvaluationUiTests(unittest.TestCase):
         source = Path("frontend.py").read_text(encoding="utf-8")
         for expected_text in (
             "YOUR FIRST BACKTEST · ABOUT 60 SECONDS",
-            "Start with one idea.",
-            "Try an example",
+            "Choose. Click. See the result.",
+            "What would you like to test?",
+            "Which idea should go first?",
+            "Run my first backtest",
+            "Now let's merge the two ideas",
+            "Merge Momentum + RSI",
+            "How do you want to continue?",
+            "Test your own strategy now — simply describe it",
+            "Add risk management",
             "of 5 free prompts remaining",
             "Quant Script · 20 min",
             "View Quant Script",
             "claim_free_nl_prompt",
         ):
             self.assertIn(expected_text, source)
+        for preset in (
+            '("BTC-USD", "momentum")',
+            '("BTC-USD", "rsi")',
+            '("ETH-USD", "momentum")',
+            '("ETH-USD", "rsi")',
+        ):
+            self.assertIn(preset, source)
         self.assertIn(
             '"DSL Coding": "Quant Script"',
             source,

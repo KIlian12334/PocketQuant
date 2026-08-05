@@ -4679,6 +4679,120 @@ def _queue_natural_language_prompt(prompt: str) -> None:
     st.rerun()
 
 
+FREE_PREVIEW_ASSETS = {
+    "BTC-USD": "Bitcoin",
+    "ETH-USD": "Ethereum",
+}
+FREE_PREVIEW_STRATEGIES = {
+    "momentum": "Momentum",
+    "rsi": "RSI recovery",
+}
+FREE_PREVIEW_PROMPTS = {
+    ("BTC-USD", "momentum"): (
+        "Historically simulate a BTC-USD momentum strategy on 1-hour candles. "
+        "Enter long when the 9-period EMA crosses above the 21-period EMA while "
+        "price is above its 100-period SMA. Exit when the 9-period EMA crosses "
+        "back below the 21-period EMA. Do not add risk-management rules yet."
+    ),
+    ("BTC-USD", "rsi"): (
+        "Historically simulate a BTC-USD RSI recovery strategy on 1-hour candles. "
+        "Enter long when RSI 14 crosses back above 35 after being below 30. Exit "
+        "when RSI 14 crosses above 60 or falls back below 40. Do not add "
+        "risk-management rules yet."
+    ),
+    ("ETH-USD", "momentum"): (
+        "Historically simulate an ETH-USD momentum strategy on 1-hour candles. "
+        "Enter long when the 9-period EMA crosses above the 21-period EMA while "
+        "price is above its 100-period SMA. Exit when the 9-period EMA crosses "
+        "back below the 21-period EMA. Do not add risk-management rules yet."
+    ),
+    ("ETH-USD", "rsi"): (
+        "Historically simulate an ETH-USD RSI recovery strategy on 1-hour candles. "
+        "Enter long when RSI 14 crosses back above 35 after being below 30. Exit "
+        "when RSI 14 crosses above 60 or falls back below 40. Do not add "
+        "risk-management rules yet."
+    ),
+}
+FREE_PREVIEW_TUTORIAL_STAGES = {
+    "choose_asset",
+    "choose_strategy",
+    "ready",
+    "first_running",
+    "first_complete",
+    "merge_running",
+    "merge_complete",
+    "risk_running",
+    "risk_complete",
+    "custom",
+}
+
+
+def _free_preview_tutorial_state(chat: dict) -> dict:
+    state = chat.get("preview_tutorial")
+    if not isinstance(state, dict):
+        state = {
+            "asset": "",
+            "strategy": "",
+            "stage": "custom" if chat.get("messages") else "choose_asset",
+        }
+        chat["preview_tutorial"] = state
+    stage = str(state.get("stage", "")).strip()
+    if stage not in FREE_PREVIEW_TUTORIAL_STAGES:
+        state["stage"] = "custom" if chat.get("messages") else "choose_asset"
+    if state.get("asset") not in FREE_PREVIEW_ASSETS:
+        state["asset"] = ""
+    if state.get("strategy") not in FREE_PREVIEW_STRATEGIES:
+        state["strategy"] = ""
+    return state
+
+
+def _free_preview_merge_prompt(asset: str) -> str:
+    return (
+        f"Combine the two ideas for {asset} on 1-hour candles into one historical "
+        "simulation. Enter long when the 9-period EMA crosses above the 21-period "
+        "EMA while price is above its 100-period SMA and RSI 14 is between 45 and "
+        "70. Exit when the 9-period EMA crosses below the 21-period EMA or RSI 14 "
+        "crosses below 40. Do not add risk-management rules yet."
+    )
+
+
+def _free_preview_risk_prompt(asset: str) -> str:
+    return (
+        f"Keep the latest combined {asset} strategy and its entry and exit rules "
+        "unchanged. Add simulated risk management with a 4% stop loss, an 8% take "
+        "profit, and a 3% maximum daily loss. Run the historical backtest again."
+    )
+
+
+def _queue_free_preview_tutorial_prompt(
+    chat: dict,
+    prompt: str,
+    *,
+    running_stage: str,
+) -> None:
+    state = _free_preview_tutorial_state(chat)
+    state["stage"] = running_stage
+    _queue_natural_language_prompt(prompt)
+
+
+def _complete_free_preview_tutorial_step() -> None:
+    state = _free_preview_tutorial_state(_active_nl_chat())
+    state["stage"] = {
+        "first_running": "first_complete",
+        "merge_running": "merge_complete",
+        "risk_running": "risk_complete",
+    }.get(str(state.get("stage")), str(state.get("stage")))
+
+
+def _restore_free_preview_tutorial_step() -> None:
+    state = _free_preview_tutorial_state(_active_nl_chat())
+    state["stage"] = {
+        "first_running": "ready",
+        "merge_running": "first_complete",
+        "risk_running": "merge_complete",
+    }.get(str(state.get("stage")), str(state.get("stage")))
+
+
 def _render_beta_access_code(*, key_prefix: str) -> None:
     expected_code = str(os.getenv("POCKETQUANT_ACCESS_CODE", "")).strip()
     if not expected_code:
@@ -4814,51 +4928,119 @@ def _render_upgrade_offer(*, key_prefix: str, exhausted: bool) -> None:
     _render_beta_access_code(key_prefix=key_prefix)
 
 
-def _render_free_start_guide(chat: dict, usage: dict) -> None:
+def _open_free_preview_custom_input(chat: dict) -> None:
+    _free_preview_tutorial_state(chat)["stage"] = "custom"
+    st.rerun()
+
+
+def _render_free_start_guide(chat: dict, usage: dict) -> str:
     remaining = int(usage.get("remaining", 0) or 0)
     used = int(usage.get("used", 0) or 0)
     has_messages = bool(chat.get("messages"))
+    state = _free_preview_tutorial_state(chat)
+    stage = str(state.get("stage"))
+    chat_key = str(chat.get("id", "preview"))
 
-    if not has_messages:
+    if not has_messages and stage != "custom":
         st.markdown(
             """
             <div class="pq-free-start">
               <div class="pq-free-kicker">YOUR FIRST BACKTEST · ABOUT 60 SECONDS</div>
-              <div class="pq-free-title">Start with one idea.</div>
-              <div class="pq-free-copy">Describe a rule you could recognize on a chart. PocketQuant turns it into fixed instructions, tests it on historical prices and shows what happened.</div>
+              <div class="pq-free-title">Choose. Click. See the result.</div>
+              <div class="pq-free-copy">No setup and no tutorial reading. Pick a market and an idea; PocketQuant prepares the request and runs the historical test for you.</div>
               <div class="pq-free-steps">
-                <div><b>1</b><span>Choose an example or write your own idea.</span></div>
-                <div><b>2</b><span>PocketQuant runs the historical test.</span></div>
-                <div><b>3</b><span>See the result and every simulated trade.</span></div>
+                <div><b>1</b><span>Choose Bitcoin or Ethereum.</span></div>
+                <div><b>2</b><span>Choose Momentum or RSI.</span></div>
+                <div><b>3</b><span>Run it and inspect every simulated trade.</span></div>
               </div>
             </div>
             """,
             unsafe_allow_html=True,
         )
-        st.markdown("**Try an example**")
-        examples = (
-            (
-                "RSI recovery",
-                "Historically simulate BTC-USD on 1-hour candles. Enter long when RSI 14 crosses back above 30 after being below 30, exit when RSI crosses above 50, and use a 4% simulated stop.",
-            ),
-            (
-                "Moving-average cross",
-                "Historically simulate BTC-USD on 1-hour candles. Enter long when the 20-period moving average crosses above the 50-period moving average, exit on the opposite cross, and use a 4% simulated stop.",
-            ),
-            (
-                "Momentum pullback",
-                "Historically simulate BTC-USD on 1-hour candles. Enter long when price is above its 100-period moving average and RSI 14 crosses above 45 after being below 40. Exit when RSI crosses below 45 and use a 5% simulated stop.",
-            ),
-        )
-        example_columns = st.columns(len(examples))
-        for column, (label, prompt) in zip(example_columns, examples):
+
+    if not has_messages and stage == "choose_asset":
+        st.markdown("### 1. What would you like to test?")
+        bitcoin_col, ethereum_col = st.columns(2)
+        for column, asset in zip((bitcoin_col, ethereum_col), FREE_PREVIEW_ASSETS):
             with column:
                 if st.button(
-                    label,
-                    key=f"free_example_{label.lower().replace('-', '_').replace(' ', '_')}",
+                    f"{FREE_PREVIEW_ASSETS[asset]} · {asset}",
+                    key=f"free_preview_asset_{chat_key}_{asset}",
                     use_container_width=True,
+                    type="primary" if asset == "BTC-USD" else "secondary",
                 ):
-                    _queue_natural_language_prompt(prompt)
+                    state["asset"] = asset
+                    state["stage"] = "choose_strategy"
+                    st.rerun()
+
+    elif not has_messages and stage == "choose_strategy":
+        asset = str(state.get("asset"))
+        st.caption(f"Selected market · {FREE_PREVIEW_ASSETS.get(asset, asset)}")
+        st.markdown("### 2. Which idea should go first?")
+        momentum_col, rsi_col = st.columns(2)
+        for column, strategy in zip(
+            (momentum_col, rsi_col), FREE_PREVIEW_STRATEGIES
+        ):
+            with column:
+                if st.button(
+                    FREE_PREVIEW_STRATEGIES[strategy],
+                    key=f"free_preview_strategy_{chat_key}_{strategy}",
+                    use_container_width=True,
+                    type="primary" if strategy == "momentum" else "secondary",
+                ):
+                    state["strategy"] = strategy
+                    state["stage"] = "ready"
+                    st.rerun()
+        if st.button(
+            "← Choose another market",
+            key=f"free_preview_back_asset_{chat_key}",
+        ):
+            state.update({"asset": "", "strategy": "", "stage": "choose_asset"})
+            st.rerun()
+
+    elif not has_messages and stage == "ready":
+        asset = str(state.get("asset"))
+        strategy = str(state.get("strategy"))
+        prompt = FREE_PREVIEW_PROMPTS.get((asset, strategy), "")
+        st.caption(
+            f"{FREE_PREVIEW_ASSETS.get(asset, asset)} · "
+            f"{FREE_PREVIEW_STRATEGIES.get(strategy, strategy)}"
+        )
+        st.markdown("### 3. Your first request is ready")
+        st.text_area(
+            "PocketQuant will test this",
+            value=prompt,
+            height=150,
+            disabled=True,
+            key=f"free_preview_ready_prompt_{chat_key}_{asset}_{strategy}",
+        )
+        if st.button(
+            "Run my first backtest",
+            key=f"free_preview_run_first_{chat_key}",
+            type="primary",
+            use_container_width=True,
+            disabled=remaining <= 0,
+        ):
+            _queue_free_preview_tutorial_prompt(
+                chat,
+                prompt,
+                running_stage="first_running",
+            )
+        if st.button(
+            "← Change my choices",
+            key=f"free_preview_change_choices_{chat_key}",
+        ):
+            state.update({"strategy": "", "stage": "choose_strategy"})
+            st.rerun()
+
+    if not has_messages and stage in {"choose_asset", "choose_strategy", "ready"}:
+        st.divider()
+        if st.button(
+            "Test your own strategy now — simply describe it",
+            key=f"free_preview_skip_{chat_key}_{stage}",
+            use_container_width=True,
+        ):
+            _open_free_preview_custom_input(chat)
 
     progress_value = min(1.0, max(0.0, used / billing_service.FREE_NL_PROMPT_LIMIT))
     st.progress(
@@ -4867,9 +5049,114 @@ def _render_free_start_guide(chat: dict, usage: dict) -> None:
     )
     if has_messages and remaining > 0:
         st.caption(
-            "Refine the result or try another idea. Each message that starts a new "
-            "historical test uses one prompt."
+            "Each message that starts a historical test uses one free prompt."
         )
+    return str(_free_preview_tutorial_state(chat).get("stage"))
+
+
+def _render_free_tutorial_next_step(chat: dict, usage: dict) -> str:
+    remaining = int(usage.get("remaining", 0) or 0)
+    state = _free_preview_tutorial_state(chat)
+    stage = str(state.get("stage"))
+    asset = str(state.get("asset"))
+    chat_key = str(chat.get("id", "preview"))
+    if remaining <= 0:
+        return stage
+
+    if stage == "ready" and chat.get("messages"):
+        prompt = FREE_PREVIEW_PROMPTS.get(
+            (asset, str(state.get("strategy"))),
+            "",
+        )
+        with st.chat_message("assistant", avatar=ai_chat_avatar()):
+            st.markdown(
+                "### Let's try that once more\n"
+                "The first test did not finish. Your choices are still saved, so "
+                "you can retry without starting over."
+            )
+            if st.button(
+                "Retry my first backtest",
+                key=f"free_preview_retry_first_{chat_key}",
+                type="primary",
+                use_container_width=True,
+                disabled=not bool(prompt),
+            ):
+                _queue_free_preview_tutorial_prompt(
+                    chat,
+                    prompt,
+                    running_stage="first_running",
+                )
+            if st.button(
+                "Test my own strategy instead",
+                key=f"free_preview_own_after_failure_{chat_key}",
+                use_container_width=True,
+            ):
+                _open_free_preview_custom_input(chat)
+
+    elif stage == "first_complete":
+        with st.chat_message("assistant", avatar=ai_chat_avatar()):
+            st.markdown(
+                "### Now let's merge the two ideas\n"
+                "You started with one. Next, combine **Momentum + RSI** and see "
+                "how the historical result changes."
+            )
+            merge_prompt = _free_preview_merge_prompt(asset)
+            with st.expander("See the next ready-made request", expanded=False):
+                st.write(merge_prompt)
+            if st.button(
+                "Merge Momentum + RSI",
+                key=f"free_preview_merge_{chat_key}",
+                type="primary",
+                use_container_width=True,
+            ):
+                _queue_free_preview_tutorial_prompt(
+                    chat,
+                    merge_prompt,
+                    running_stage="merge_running",
+                )
+            if st.button(
+                "Test my own strategy instead",
+                key=f"free_preview_own_after_first_{chat_key}",
+                use_container_width=True,
+            ):
+                _open_free_preview_custom_input(chat)
+
+    elif stage == "merge_complete":
+        with st.chat_message("assistant", avatar=ai_chat_avatar()):
+            st.markdown(
+                "### How do you want to continue?\n"
+                "The combined idea is now tested. Continue with your own idea, "
+                "or add a simple risk-management layer and compare the result."
+            )
+            own_col, risk_col = st.columns(2)
+            with own_col:
+                if st.button(
+                    "Test my own strategy",
+                    key=f"free_preview_own_after_merge_{chat_key}",
+                    use_container_width=True,
+                ):
+                    _open_free_preview_custom_input(chat)
+            with risk_col:
+                if st.button(
+                    "Add risk management",
+                    key=f"free_preview_risk_{chat_key}",
+                    type="primary",
+                    use_container_width=True,
+                ):
+                    _queue_free_preview_tutorial_prompt(
+                        chat,
+                        _free_preview_risk_prompt(asset),
+                        running_stage="risk_running",
+                    )
+
+    elif stage == "risk_complete":
+        with st.chat_message("assistant", avatar=ai_chat_avatar()):
+            st.markdown(
+                "### Your turn\n"
+                "You have tested one idea, combined two signals, and added risk "
+                "rules. Now describe any strategy you want to test."
+            )
+    return str(_free_preview_tutorial_state(chat).get("stage"))
 
 
 def render_natural_language_chat_workspace():
@@ -4878,8 +5165,9 @@ def render_natural_language_chat_workspace():
     access_tier = _current_access_tier()
     free_preview = access_tier == billing_service.ACCESS_FREE
     usage = _current_free_prompt_usage() if free_preview else {}
+    tutorial_stage = "custom"
     if free_preview:
-        _render_free_start_guide(chat, usage)
+        tutorial_stage = _render_free_start_guide(chat, usage)
 
     if not free_preview:
         with st.container(key="nl_chat_model_bar"):
@@ -4924,7 +5212,7 @@ def render_natural_language_chat_workspace():
         border=False,
     ):
         messages = chat.get("messages", [])
-        if not messages:
+        if not messages and (not free_preview or tutorial_stage == "custom"):
             with st.chat_message("assistant", avatar=ai_chat_avatar()):
                 st.markdown(
                     "Tell me a rule you could recognize on a chart. I will turn it "
@@ -4960,14 +5248,22 @@ def render_natural_language_chat_workspace():
         if chat_backtest_state is not None and not has_message_backtests:
             render_backtest_results(chat_backtest_state, chat_mode=True)
 
+        if free_preview and messages:
+            tutorial_stage = _render_free_tutorial_next_step(chat, usage)
+
     remaining = int(usage.get("remaining", 0) or 0) if free_preview else 1
     temporarily_unavailable = bool(usage.get("temporarily_unavailable"))
     if free_preview and remaining > 0:
         with st.expander("Unlock the full workspace · €6.99/month", expanded=False):
             _render_upgrade_offer(key_prefix="free_nl_early", exhausted=False)
-    if not free_preview or remaining > 0:
+    free_input_available = tutorial_stage in {"custom", "risk_complete"}
+    if not free_preview or (remaining > 0 and free_input_available):
         prompt = st.chat_input(
-            "Describe your idea in one or two sentences",
+            (
+                "Describe your own strategy in one or two sentences"
+                if free_preview
+                else "Describe your idea in one or two sentences"
+            ),
             key=f"nl_chat_input_{chat['id']}",
         )
         if prompt:
@@ -6680,6 +6976,7 @@ if action is not None:
         except Exception:
             st.session_state.pending_result_review_retry = False
             st.session_state.pending_nl_chat_message = ""
+            _restore_free_preview_tutorial_step()
             append_nl_chat_message(
                 "assistant",
                 "Free prompts are temporarily unavailable. Your idea was not sent; "
@@ -6691,6 +6988,7 @@ if action is not None:
         if not bool(claimed_usage.get("allowed")):
             st.session_state.pending_result_review_retry = False
             st.session_state.pending_nl_chat_message = ""
+            _restore_free_preview_tutorial_step()
             append_nl_chat_message(
                 "assistant",
                 "Your five free prompts are complete. Your chats and results remain "
@@ -6817,6 +7115,8 @@ if action is not None:
         )
 
         status.update(label="Backtest completed.", state="complete")
+        if free_request:
+            _complete_free_preview_tutorial_step()
 
         remember_strategy_iteration(
             action=action,
@@ -6862,6 +7162,8 @@ if action is not None:
     except InvestmentAdviceSafetyError as exc:
         status.update(label="Request blocked.", state="error")
         if effective_input_mode == "Natural Language":
+            if free_request:
+                _restore_free_preview_tutorial_step()
             append_nl_chat_message("assistant", str(exc))
             st.rerun()
         st.error(str(exc))
@@ -6869,6 +7171,8 @@ if action is not None:
         status.update(label="Backtest failed.", state="error")
         failure_message = build_strategy_failure_message([f"Invalid strategy JSON: {exc}"])
         if effective_input_mode == "Natural Language":
+            if free_request:
+                _restore_free_preview_tutorial_step()
             append_nl_chat_message("assistant", failure_message)
             st.rerun()
         st.error(failure_message)
@@ -6883,6 +7187,8 @@ if action is not None:
             dependency_error = f"Missing dependency: {missing_name}"
         failure_message = build_strategy_failure_message([dependency_error])
         if effective_input_mode == "Natural Language":
+            if free_request:
+                _restore_free_preview_tutorial_step()
             append_nl_chat_message("assistant", failure_message)
             st.rerun()
         st.error(failure_message)
@@ -6891,6 +7197,8 @@ if action is not None:
         failure_message = build_strategy_failure_message([str(exc)])
 
         if effective_input_mode == "Natural Language":
+            if free_request:
+                _restore_free_preview_tutorial_step()
             invalid_strategy = (
                 generated_strategy.get("generated_strategy_json")
                 if isinstance(generated_strategy, dict)

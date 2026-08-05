@@ -130,13 +130,19 @@ def compact_nl_chat(chat: dict, order_index: int = 0) -> dict:
         if backtest:
             compact["backtest_summary"] = backtest
         messages.append(_json_safe(compact))
-    return {
+    compact_chat = {
         "id": str(chat.get("id", "")),
         "title": str(chat.get("title", "New strategy chat")),
         "created_at": str(chat.get("created_at", "")),
         "messages": messages,
         "order_index": int(order_index),
     }
+    preview_tutorial = chat.get("preview_tutorial")
+    if isinstance(preview_tutorial, dict):
+        compact_chat["preview_tutorial"] = _json_safe(
+            copy.deepcopy(preview_tutorial)
+        )
+    return compact_chat
 
 
 def compact_research_chat(chat: dict, order_index: int = 0) -> dict:
