@@ -1559,12 +1559,28 @@ def clear_strategy_iteration_memory():
     st.session_state.strategy_iteration_memory = []
 
 
-def ai_chat_avatar():
-    return str(AI_ICON_PATH) if AI_ICON_PATH.exists() else None
+@st.cache_data(show_spinner=False)
+def _read_icon_bytes(path_text: str, modified_ns: int) -> bytes:
+    """Load a versioned icon payload instead of exposing a container-local path."""
+
+    del modified_ns  # Included in the cache key so replaced assets reload cleanly.
+    return Path(path_text).read_bytes()
 
 
-def user_chat_avatar():
-    return str(USER_ICON_PATH) if USER_ICON_PATH.exists() else None
+def _icon_bytes(path: Path) -> bytes | None:
+    try:
+        stat = path.stat()
+        return _read_icon_bytes(str(path), stat.st_mtime_ns)
+    except (OSError, ValueError):
+        return None
+
+
+def ai_chat_avatar() -> bytes | str:
+    return _icon_bytes(AI_ICON_PATH) or ":material/auto_awesome:"
+
+
+def user_chat_avatar() -> bytes | str:
+    return _icon_bytes(USER_ICON_PATH) or ":material/person:"
 
 
 def _nl_chats() -> list[dict]:
@@ -5957,12 +5973,13 @@ def _education_completed_ids() -> set[str]:
     return set(st.session_state.get("education_completed_ids", []))
 
 
-def _education_role_icon(role: str) -> Path:
-    return {
+def _education_role_icon(role: str) -> bytes | None:
+    icon_path = {
         "ai": AI_ICON_PATH,
         "code": CODE_ICON_PATH,
         "human": USER_ICON_PATH,
     }.get(str(role), USER_ICON_PATH)
+    return _icon_bytes(icon_path)
 
 
 def render_education_workspace():
@@ -5990,8 +6007,8 @@ def render_education_workspace():
     icon_col, title_col = st.columns([0.09, 0.91], vertical_alignment="center")
     with icon_col:
         role_icon = _education_role_icon(chapter.get("role", "human"))
-        if role_icon.exists():
-            st.image(str(role_icon), width=54)
+        if role_icon:
+            st.image(role_icon, width=54)
     with title_col:
         st.markdown("<div class='pq-section-title'>PocketQuant Education</div>", unsafe_allow_html=True)
         st.markdown(
@@ -6223,8 +6240,8 @@ with st.sidebar:
         ):
             with legend_column:
                 icon_path = _education_role_icon(role)
-                if icon_path.exists():
-                    st.image(str(icon_path), width=28)
+                if icon_path:
+                    st.image(icon_path, width=28)
                 st.caption(label)
 
         chapter_number_lookup = {
@@ -6259,8 +6276,8 @@ with st.sidebar:
                         icon_path = _education_role_icon(
                             education_chapter.get("role", "human")
                         )
-                        if icon_path.exists():
-                            st.image(str(icon_path), width=24)
+                        if icon_path:
+                            st.image(icon_path, width=24)
                     with button_column:
                         status_mark = (
                             "✓" if is_complete else f"{chapter_number_lookup[chapter_id]:02d}"
