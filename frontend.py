@@ -629,7 +629,12 @@ def _load_cloud_workspace_once() -> None:
         return
     profile_id, _ = profile
     try:
-        workspace = cloud_persistence.load_workspace(profile_id)
+        workspace_was_reset = cloud_persistence.consume_workspace_reset(profile_id)
+        workspace = (
+            None
+            if workspace_was_reset
+            else cloud_persistence.load_workspace(profile_id)
+        )
         cloud_persistence.apply_workspace_to_state(workspace, st.session_state)
         st.session_state._cloud_workspace_loaded = True
         if workspace is not None:

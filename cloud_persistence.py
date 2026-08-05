@@ -19,6 +19,8 @@ from typing import Any
 
 PROFILE_COLLECTION = "pocketquant_beta_profiles"
 STATE_VERSION = 1
+WORKSPACE_RESET_FIELD = "reset_workspace_on_next_load"
+WORKSPACE_COLLECTIONS = ("nl_chats", "research_chats", "dsl_projects", "state")
 
 PREFERENCE_KEYS = (
     "active_nl_chat_id",
@@ -272,6 +274,48 @@ def load_workspace(profile_id: str, client=None) -> dict | None:
         "research_chats": _load_documents(profile_ref, "research_chats"),
         "dsl_projects": _load_documents(profile_ref, "dsl_projects"),
     }
+
+
+def workspace_reset_requested(profile_id: str, client=None) -> bool:
+    """Return whether an administrator requested a one-time workspace reset."""
+
+    client = client or _firestore_client()
+    snapshot = _profile_reference(client, profile_id).get()
+    if not snapshot.exists:
+        return False
+    return bool((snapshot.to_dict() or {}).get(WORKSPACE_RESET_FIELD))
+
+
+def consume_workspace_reset(profile_id: str, client=None) -> bool:
+    """Clear only saved workspace data while preserving identity, usage, and billing."""
+
+    client = client or _firestore_client()
+    profile_ref = _profile_reference(client, profile_id)
+    if not workspace_reset_requested(profile_id, client=client):
+        return False
+
+    references = []
+    for collection_name in WORKSPACE_COLLECTIONS:
+        references.extend(
+            snapshot.reference
+            for snapshot in profile_ref.collection(collection_name).stream()
+        )
+    for offset in range(0, len(references), 400):
+        batch = client.batch()
+        for reference in references[offset : offset + 400]:
+            batch.delete(reference)
+        batch.commit()
+
+    profile_ref.set(
+        {
+            WORKSPACE_RESET_FIELD: False,
+            "workspace_reset_at": datetime.now(timezone.utc).isoformat(
+                timespec="seconds"
+            ),
+        },
+        merge=True,
+    )
+    return True
 
 
 def _replace_collection(batch, collection_ref, documents: list[dict]) -> None:

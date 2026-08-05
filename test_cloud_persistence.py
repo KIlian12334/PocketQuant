@@ -127,3 +127,65 @@ def test_empty_account_collections_replace_stale_browser_state():
         "research_chats": [],
         "dsl_projects": [],
     }
+
+
+def test_one_time_workspace_reset_preserves_non_workspace_subcollections(monkeypatch):
+    deleted = []
+    requested_collections = []
+    profile_updates = []
+
+    class DocumentReference:
+        def __init__(self, path):
+            self.path = path
+
+    class Snapshot:
+        def __init__(self, reference):
+            self.reference = reference
+
+    class Collection:
+        def __init__(self, name):
+            self.name = name
+
+        def stream(self):
+            return [Snapshot(DocumentReference(f"{self.name}/saved-document"))]
+
+    class ProfileReference:
+        def collection(self, name):
+            requested_collections.append(name)
+            return Collection(name)
+
+        def set(self, payload, merge=False):
+            profile_updates.append((payload, merge))
+
+    class Batch:
+        def delete(self, reference):
+            deleted.append(reference.path)
+
+        def commit(self):
+            return None
+
+    class Client:
+        def batch(self):
+            return Batch()
+
+    profile_reference = ProfileReference()
+    monkeypatch.setattr(
+        cloud_persistence,
+        "workspace_reset_requested",
+        lambda profile_id, client=None: True,
+    )
+    monkeypatch.setattr(
+        cloud_persistence,
+        "_profile_reference",
+        lambda client, profile_id: profile_reference,
+    )
+
+    assert cloud_persistence.consume_workspace_reset("profile", client=Client())
+    assert requested_collections == list(cloud_persistence.WORKSPACE_COLLECTIONS)
+    assert deleted == [
+        f"{name}/saved-document" for name in cloud_persistence.WORKSPACE_COLLECTIONS
+    ]
+    assert all(not path.startswith("usage/") for path in deleted)
+    assert all(not path.startswith("billing/") for path in deleted)
+    assert profile_updates[0][0][cloud_persistence.WORKSPACE_RESET_FIELD] is False
+    assert profile_updates[0][1] is True
