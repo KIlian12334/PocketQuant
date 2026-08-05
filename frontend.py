@@ -7225,7 +7225,7 @@ def render_litescript_academy() -> None:
         unsafe_allow_html=True,
     )
     st.markdown(
-        "<div class='pq-section-subtitle'>Learn from the first variable to advanced adaptive portfolios—one short page at a time.</div>",
+        "<div class='pq-section-subtitle'>Start by reading a chart in four simple steps, build your first SMA test, then learn every LiteScript tool.</div>",
         unsafe_allow_html=True,
     )
     st.caption(
@@ -7278,7 +7278,7 @@ def render_litescript_academy() -> None:
         st.header(chapter["title"])
         st.markdown(chapter["lesson"])
         if chapter.get("example"):
-            st.markdown("### Example")
+            st.markdown("### LiteScript example")
             st.code(chapter["example"], language="python")
             try_col, inspect_col = st.columns(2)
             with try_col:
@@ -7294,9 +7294,10 @@ def render_litescript_academy() -> None:
             with inspect_col:
                 with st.popover("What will happen?"):
                     st.write(
-                        "The example is copied into the LiteScript editor. Compile preview "
-                        "shows its exact translation; Run Backtest then uses the unchanged "
-                        "market-data and simulation pipeline."
+                        "This copies the example into your LiteScript editor. You can read or "
+                        "change it there, then press Run Backtest to perform the historical "
+                        "simulation. Compile preview is available when you want to inspect the "
+                        "exact lower-level definition."
                     )
         if chapter.get("takeaway"):
             st.info(f"Remember: {chapter['takeaway']}")

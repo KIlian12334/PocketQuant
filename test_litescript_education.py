@@ -45,6 +45,47 @@ def test_litescript_course_is_bite_sized_grouped_and_navigable():
     assert all(chapter["lesson"] and chapter["takeaway"] for chapter in LITESCRIPT_CHAPTERS)
 
 
+def test_beginner_path_uses_the_chart_observation_model_and_builds_an_sma_script():
+    by_id = {chapter["id"]: chapter for chapter in LITESCRIPT_CHAPTERS}
+    assert "Even with no coding experience" in by_id["home"]["lesson"]
+    assert "Choose the market and candles" in by_id["home"]["lesson"]
+    for chapter_id in (
+        "sma_market",
+        "sma_tools",
+        "sma_condition",
+        "sma_actions",
+        "sma_complete",
+    ):
+        assert chapter_id in by_id
+    assert "cross_above(fast, slow)" in by_id["sma_condition"]["example"]
+    assert "entry = trend_started" in by_id["sma_actions"]["example"]
+
+
+def test_every_advanced_feature_lookup_explains_its_inputs():
+    feature_entries = [
+        entry for entry in LITESCRIPT_REFERENCE_ENTRIES
+        if entry["kind"] == "Advanced feature"
+    ]
+    assert feature_entries
+    assert all(
+        "**Input guide**" in entry["usage"] or "**Inputs:**" in entry["usage"]
+        for entry in feature_entries
+    )
+    support = next(entry for entry in feature_entries if entry["name"] == "support_zone")
+    assert support["signature"].startswith("result = support_zone(")
+    assert "cluster_points/" not in support["signature"]
+
+
+def test_indicator_lookup_explains_calculation_inputs_and_output():
+    by_name = {
+        entry["name"]: entry for entry in LITESCRIPT_REFERENCE_ENTRIES
+        if entry["kind"] == "Indicator"
+    }
+    for name in ("sma", "ema", "rsi", "bollingerupper", "macdline"):
+        assert "**Input" in by_name[name]["usage"]
+        assert "**Output:**" in by_name[name]["usage"]
+
+
 def test_paid_workspaces_expose_both_new_areas_without_expanding_free_access():
     paid = billing_service.workspace_options_for_access_tier(
         billing_service.ACCESS_SUBSCRIBER

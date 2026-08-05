@@ -8,6 +8,8 @@ it can be tested for coverage and reused by another frontend later.
 
 from __future__ import annotations
 
+import re
+
 from education_curriculum import REFERENCE_ENTRIES as ENGINE_REFERENCE_ENTRIES
 from price_action_features import FEATURE_REGISTRY
 from quant_script import _FEATURE_POSITIONAL, _INDICATORS, _RUNTIME_NAMES, _STATE_FUNCTIONS
@@ -55,64 +57,221 @@ LITESCRIPT_CHAPTERS = [
     _chapter(
         "home",
         "Start here",
-        "LiteScript Home",
+        "You Already Understand the Idea",
         """
-LiteScript is the short, human-readable language for PocketQuant simulations.
-You name the market data you need, turn numerical rows into exact conditions,
-and connect those conditions to simulated actions. PocketQuant translates the
-script into the established Quant Script format before the existing deterministic
-engine sees it. The language model does not calculate the result.
+Even with no coding experience, you have likely understood the example below.
+That is the point of LiteScript: a script follows roughly the same sequence you
+would follow while looking at a chart.
 
-You do not need prior programming experience. Read the first pages in order and
-run every example in the LiteScript workspace. Later sections cover every
-language form, advanced feature, runtime field, portfolio order, and compatibility
-tool exposed by the translator.
+1. **Choose the market and candles.** Here we select Bitcoin and one-hour candles.
+2. **Add the tools you want to observe.** Here those tools are two moving averages.
+3. **Describe exactly what must happen.** The fast average crosses above or below
+   the slow average.
+4. **Tell the simulator what those events mean.** One event opens the simulated
+   position; the other closes it.
+
+This four-part pattern appears everywhere in LiteScript—from a first moving-average
+test to trendlines, event memory, adaptive rules, and multi-asset portfolios. You
+do not have to learn a different mental model every time the observation becomes
+more advanced.
+
+Start with the next lessons in order. By the end of **Build Your First SMA Test**,
+you will be able to write and run the complete example yourself. The later course
+then explains every language tool and every available feature.
 """,
         DEFAULT_LITESCRIPT,
-        "LiteScript is a concise front end to the same deterministic engine, not a second backtester.",
-        3,
-    ),
-    _chapter(
-        "first_script",
-        "Start here",
-        "Your First Script",
-        """
-Every useful script needs three ideas: a numerical row, a condition, and an
-entry rule. Here `rsi(...)` creates the row, `< 30` creates a true/false condition,
-and `entry = oversold` tells the simulator when an entry signal exists.
-
-Paste the example into LiteScript and press **Run Backtest**. The expandable
-compiled view shows the exact Quant Script sent to the existing engine.
-""",
-        """rsi_value = rsi(btcusd, 1h)
-oversold = rsi_value < 30
-
-entry = oversold
-execution = close(asset(btcusd, 1h))
-stop_loss = 4%""",
-        "A named numerical row becomes a condition through comparison; a condition becomes an action through assignment.",
+        "Every script follows the same human sequence: choose data, add observations, check conditions, and derive simulated actions.",
         4,
     ),
     _chapter(
-        "execution_model",
+        "observation_model",
         "Start here",
-        "How LiteScript Runs",
+        "How a Chart Observation Becomes a Rule",
         """
-PocketQuant reads declarations from top to bottom. A name must exist before a
-later line can use it. Market indicators are prepared first, advanced features
-are then ordered by their dependencies, comparisons produce boolean rows, and
-the existing strategy engine handles orders and accounting.
+Imagine that you say: “On the Bitcoin one-hour chart, show me a 20-candle and a
+50-candle average. Mark the moment the faster one moves above the slower one, and
+simulate a long entry there.” LiteScript simply gives each part a name:
 
-LiteScript cannot import Python modules, run loops, mutate objects, or execute
-arbitrary Python. This restriction makes the result inspectable and repeatable.
-All chronology and lookahead protections remain those of the existing engine.
+- `btc` is the chart you selected.
+- `fast` and `slow` are the two lines you added to that chart.
+- `trend_started` is your precise yes/no observation.
+- `entry` is the decision derived from that observation.
+
+Names are important because they let the script read like an explanation. Once a
+value has a name, every later line can reuse it. A complex strategy is therefore
+not one enormous sentence; it is a series of small observations that you can read
+and inspect independently.
+""",
+        """btc = asset(BTCUSD, 1h)
+fast = sma(btc, 20)
+slow = sma(btc, 50)
+trend_started = cross_above(fast, slow)
+
+entry = trend_started
+execution = close(btc)""",
+        "Names turn a visual idea into small reusable pieces that can be checked one by one.",
+        5,
+    ),
+    _chapter(
+        "sma_market",
+        "Build your first SMA test",
+        "Step 1: Choose the Chart",
+        """
+Begin by choosing what you want to observe. `asset(BTCUSD, 1h)` means Bitcoin
+priced in US dollars, grouped into one-hour candles. We save that chart as `btc`.
+
+The word on the left is your own name. You could call it `bitcoin_hourly`, but a
+short clear name is easier to reuse. The function on the right tells LiteScript
+which historical data the rest of the script should use.
+
+The final lines keep this page runnable. For now, focus on the first line; the
+following lessons will explain and replace every other part.
+""",
+        """btc = asset(BTCUSD, 1h)
+average = sma(btc, 50)
+price_above_average = close(btc) > average
+
+entry = price_above_average
+execution = close(btc)""",
+        "A market name is your reusable chart: one asset combined with one candle interval.",
+        4,
+    ),
+    _chapter(
+        "sma_tools",
+        "Build your first SMA test",
+        "Step 2: Add Two Moving Averages",
+        """
+Next, add the chart tools you want to compare. `sma` means simple moving average.
+The number tells it how many candles to use.
+
+`fast = sma(btc, 20)` creates a line from the most recent 20 one-hour candles.
+`slow = sma(btc, 50)` creates another from 50 candles. The names `fast` and `slow`
+are not special commands; they are descriptions chosen by you.
+
+At this point no simulated trade has been requested. You have only asked
+LiteScript to calculate two observable lines, just as you might add two indicators
+to a chart.
+""",
+        """btc = asset(BTCUSD, 1h)
+fast = sma(btc, 20)
+slow = sma(btc, 50)
+
+fast_is_above = fast > slow
+entry = fast_is_above
+execution = close(btc)""",
+        "Indicators calculate values; they do not make decisions until you compare them and assign an action.",
+        4,
+    ),
+    _chapter(
+        "sma_condition",
+        "Build your first SMA test",
+        "Step 3: Describe the Exact Moment",
+        """
+`fast > slow` would remain true on every candle for as long as the fast average
+stayed above the slow one. That describes a **state**. Our example instead needs
+the single moment when the relationship changes.
+
+`cross_above(fast, slow)` is true only on the candle where `fast` moves from not
+being above `slow` to being above it. We name that one-candle event
+`trend_started`. For the reverse moment, we use `cross_below` and name it
+`trend_ended`.
+
+This distinction matters throughout the language: a comparison tells you what is
+true now; a cross tells you when something has just become true.
+""",
+        """btc = asset(BTCUSD, 1h)
+fast = sma(btc, 20)
+slow = sma(btc, 50)
+
+trend_started = cross_above(fast, slow)
+trend_ended = cross_below(fast, slow)
+
+entry = trend_started
+exit = trend_ended
+execution = close(btc)""",
+        "Use a comparison for a lasting state and a cross for the candle on which that state begins.",
+        5,
+    ),
+    _chapter(
+        "sma_actions",
+        "Build your first SMA test",
+        "Step 4: Turn Events into Simulated Actions",
+        """
+The observations now exist, but LiteScript still needs to know what role they
+play in the simulation.
+
+`entry = trend_started` says that the upward cross is an entry signal.
+`exit = trend_ended` says that the downward cross is an exit signal. These lines
+do not predict what happens next. They define the historical experiment you want
+the simulator to perform.
+
+`direction = long` defines the position direction, while `execution = close(btc)`
+selects the price row used by the simulation. Writing both explicitly makes the
+script easier to read later.
+""",
+        """btc = asset(BTCUSD, 1h)
+fast = sma(btc, 20)
+slow = sma(btc, 50)
+trend_started = cross_above(fast, slow)
+trend_ended = cross_below(fast, slow)
+
+entry = trend_started
+exit = trend_ended
+direction = long
+execution = close(btc)""",
+        "Observations describe the chart; entry and exit assignments give those observations a role in the simulation.",
+        5,
+    ),
+    _chapter(
+        "sma_complete",
+        "Build your first SMA test",
+        "Step 5: Run the Complete Script",
+        """
+You can now read the whole script from top to bottom in ordinary language:
+
+> Use Bitcoin one-hour candles. Calculate a 20-candle and a 50-candle simple
+> moving average. Mark their upward and downward crosses. Simulate a long entry
+> on the upward cross and an exit on the downward cross, using the Bitcoin close.
+
+The final two settings add a simulated stop-loss rule and prevent repeated entries
+from the same setup. Click **Try it in LiteScript**, then **Run Backtest**. The
+result is calculated by PocketQuant's simulation engine. The expandable compiled
+view is available for verification, but you do not need to read it to continue
+learning LiteScript.
+
+If the simulation loses money, the script has not failed. The first goal is that
+the computer repeated the exact historical rules you wrote. Results are historical
+simulations and do not imply future behavior.
+""",
+        DEFAULT_LITESCRIPT,
+        "You have written a complete strategy definition: data, tools, conditions, actions, and simulation settings.",
+        6,
+    ),
+    _chapter(
+        "execution_model",
+        "Build your first SMA test",
+        "What Happens When You Press Run",
+        """
+PocketQuant first reads the script from top to bottom and checks that every name
+exists before it is used. It then prepares the historical chart values, calculates
+your indicators and features, checks every condition candle by candle, and runs
+the simulated actions.
+
+The same script produces the same rules every time. LiteScript does not quietly
+rewrite the idea while the backtest is running, and the language model does not
+calculate the result. If the script is changed, the new text is visible. If it is
+not changed, the definition remains identical.
+
+Advanced readers can inspect the generated Quant Script, but it is best understood
+as a receipt: it shows the exact lower-level definition sent to the established
+simulation engine.
 """,
         """btc = asset(BTCUSD, 1h)
 price = close(btc)       # numerical row
 average = sma(btc, 50)   # numerical row
 above_average = price > average  # boolean row
 entry = above_average""",
-        "Order matters for names; execution remains inside the established validator and engine.",
+        "Pressing Run follows a fixed path from your readable rules to one reproducible historical simulation.",
         4,
     ),
     _chapter(
@@ -206,13 +365,20 @@ entry = bullish_candle & (candle_range > 0)""",
         "Market data",
         "Built-in Indicators",
         """
-Built-in indicators are addressed directly: `sma`, `ema`, `rsi`, the four
-Bollinger rows, and the MACD line, signal, and histogram. `sma`, `ema`, `rsi`,
-and Bollinger rows default to lookback 14 when omitted. MACD rows use the
-engine's established configuration.
+An indicator is simply a new chart row calculated from market prices. It does not
+carry a built-in opinion and it does not open a simulated trade.
 
-Aliases such as `bb_upper`, `bollinger_upper`, `macd_line`, and `macd_signal`
-are accepted. The reference lists the canonical names and aliases.
+- `sma` averages the latest closing prices equally.
+- `ema` gives recent closing prices more weight.
+- `rsi` compares smoothed upward and downward changes on a 0-to-100 scale.
+- Bollinger functions return the middle average, upper band, lower band, or the
+  raw width between both bands.
+- MACD functions return the line, signal line, or their difference.
+
+The number after a market is the lookback: `sma(btc, 50)` uses 50 candles. SMA,
+EMA, RSI, and Bollinger functions use 14 when you omit it. MACD currently uses
+the engine's fixed 12, 26, and 9 periods. Search an indicator in the reference
+for its exact calculation, inputs, output, defaults, and aliases.
 """,
         """btc = asset(BTCUSD, 1h)
 rsi14 = rsi(btc)            # default 14
@@ -222,7 +388,7 @@ upper = bb_upper(btc, 20)
 macd_positive = macd_line(btc) > macd_signal(btc)
 
 entry = cross_above(fast, slow) & macd_positive""",
-        "Indicators create numerical rows; the strategy still needs explicit comparisons and actions.",
+        "Indicators add measurable rows to your chart; only your later conditions decide what those rows mean in a simulation.",
         5,
     ),
     _chapter(
@@ -405,17 +571,23 @@ trailing_tp = trailing(activate=3%, lock=1%, hard_tp=10%)""",
     _chapter(
         "advanced_features",
         "Advanced features",
-        "Calling Any Advanced Feature",
+        "Invent New Chart Rows with Features",
         """
-Any named function not reserved by LiteScript becomes an advanced feature call.
-Assign it to a name and provide the established parameters as named arguments.
-LiteScript creates the correctly prefixed dataframe column automatically from
-the referenced market rows.
+Indicators such as SMA and RSI are ready-made chart tools. Features let you go
+further. They can measure a candle, find pivots, fit a trendline, remember what
+happened between two events, rank volatility, or transform an earlier result.
 
-Named arguments preserve the complete current feature API and allow newly
-registered feature functions without adding bespoke parser syntax. Common calls
-also support convenient positional inputs; named inputs are clearest and safest.
-Use the searchable reference for every signature.
+Every feature follows the same simple pattern:
+
+`new_name = function_name(input_name=value, setting=value)`
+
+The values you give it are called **inputs**. The new numerical row it produces
+is the **output**. Save that output under a clear name, then use it in another
+feature or compare it with something. A feature still does not make a simulated
+trade by itself.
+
+The reference contains every available function. Search its name to see what
+each input means and what the output represents.
 """,
         """btc = asset(BTCUSD, 1h)
 atr14 = atr(high=high(btc), low=low(btc), close=close(btc), lookback=14)
@@ -423,7 +595,248 @@ vol_rank = rolling_percentile(source=atr14, lookback=250)
 quiet = vol_rank < 30
 
 entry = quiet""",
-        "Named feature calls are the extensibility layer: new engine functions remain available without changing strategy syntax.",
+        "A feature accepts existing rows and settings, then creates one new named row that the rest of your script can use.",
+        6,
+    ),
+    _chapter(
+        "reading_feature_calls",
+        "Advanced features",
+        "How to Read Any Feature Call",
+        """
+Read a feature call from the inside out. In the example below:
+
+- `high(btc)`, `low(btc)`, and `close(btc)` are the chart rows supplied to ATR.
+- `lookback=14` tells the function how many candles its rolling calculation uses.
+- `atr14` is the name given to the result.
+- `source=atr14` passes that result into the next function.
+- `lookback=250` asks the second function to rank today's ATR against a longer
+  history.
+
+This is how complex observations stay readable. Each line performs one job and
+hands its output to the next line. When a result looks wrong, inspect the pipeline
+from the first row onward rather than debugging one giant expression.
+
+Named inputs may appear in any order, but writing them in the order shown by the
+reference makes a script easier for another person to follow.
+""",
+        """btc = asset(BTCUSD, 1h)
+atr14 = atr(high=high(btc), low=low(btc), close=close(btc), lookback=14)
+atr_rank = rolling_percentile(source=atr14, lookback=250)
+unusually_quiet = atr_rank < 20
+
+entry = unusually_quiet
+execution = close(btc)""",
+        "Follow the chain of names: chart rows go into a function, its output gets a name, and that name can feed the next function.",
+        6,
+    ),
+    _chapter(
+        "candle_features",
+        "Feature families",
+        "Measure Candles and Wicks",
+        """
+A chart candle is made from open, high, low, and close values. Candle features
+turn its visible shape into exact measurements. `candle_range` measures the full
+high-to-low distance. `candle_body` measures open-to-close distance. `upper_wick`
+and `lower_wick` isolate the two wicks, while `body_to_range` expresses how much
+of the full candle is occupied by its body.
+
+Other functions in this family include `close_location`, `candle_overlap`, and
+`direction_changes`. They are useful whenever an observation contains words such
+as “large body”, “long wick”, “close near the high”, or “overlapping candles”.
+The reference gives the exact inputs for each one.
+""",
+        """btc = asset(BTCUSD, 1h)
+body_share = body_to_range(
+    open=open(btc), high=high(btc), low=low(btc), close=close(btc)
+)
+bullish = close(btc) > open(btc)
+large_body = body_share > 0.7
+
+entry = bullish & large_body
+execution = close(btc)""",
+        "Visual candle descriptions become reproducible when their body, range, wick, overlap, and closing location are measured numerically.",
+        6,
+    ),
+    _chapter(
+        "statistics_features",
+        "Feature families",
+        "Rolling Statistics and Volatility",
+        """
+Rolling functions answer questions relative to recent history. `rolling_mean`,
+`rolling_min`, `rolling_max`, `rolling_std`, and `rolling_mad` calculate a measure
+over the latest number of candles. `rolling_percentile` asks where the current
+value ranks inside that history, from 0 to 100. `zscore` measures how far the
+current value is from its recent mean in standard-deviation units.
+
+Volatility can be built transparently: `change` creates a candle-to-candle change,
+`rolling_volatility` measures how variable those changes have been, and
+`rolling_percentile` places the result in historical context. Because each stage
+is named, you can reuse raw volatility, its rank, or both.
+""",
+        """btc = asset(BTCUSD, 1h)
+returns = change(source=close(btc), bars=1, unit=percent)
+volatility = rolling_volatility(source=returns, lookback=20)
+volatility_rank = rolling_percentile(source=volatility, lookback=500)
+quiet_market = volatility_rank < 25
+
+entry = quiet_market
+execution = close(btc)""",
+        "Rolling statistics describe the current value relative to a stated historical window—never to future candles.",
+        6,
+    ),
+    _chapter(
+        "pivot_swing_features",
+        "Feature families",
+        "Pivots, Swings, and Market Structure",
+        """
+A human may point at a chart and say “that was a swing low.” LiteScript needs the
+rule behind the pointing. `pivot_price` does this with `left_bars` and
+`right_bars`: a low pivot must be lower than the chosen number of neighbouring
+candles. Because the candles on the right must first exist, the pivot becomes
+available only when it has been confirmed.
+
+From confirmed pivots you can measure prominence, age, spacing, swing direction,
+swing size, and swing duration. `structure_state` can combine pivot highs and lows
+into higher-high/higher-low and lower-high/lower-low states. These are separate
+steps so that your exact definition of a meaningful swing remains visible.
+""",
+        """btc = asset(BTCUSD, 1h)
+atr14 = atr(high=high(btc), low=low(btc), close=close(btc), lookback=14)
+swing_lows = pivot_price(
+    source=low(btc), direction=low, left_bars=5, right_bars=3,
+    min_prominence=1, normalizer=atr14, min_separation_bars=3
+)
+has_confirmed_low = swing_lows > 0
+
+entry = has_confirmed_low
+execution = close(btc)""",
+        "A pivot is not guessed retrospectively: define how it is confirmed, and remember that it becomes known only after its right-side candles close.",
+        7,
+    ),
+    _chapter(
+        "trendline_features",
+        "Feature families",
+        "Trends, Trendlines, and Channels",
+        """
+Trendline work is a pipeline rather than one magic command. First create confirmed
+pivots. Then `trend_points` keeps only a sequence that satisfies your direction,
+minimum point count, duration, and movement rules. Finally `fit_trendline` fits
+and extends a line through those points.
+
+The output does not have to be the line price. The same function can return its
+slope, percentage change, fit score, point count, age, or state. Related functions
+measure touches, errors, violations, and strength. `fit_trend_channel` instead
+fits a centre line directly to a source and creates upper and lower boundaries
+from a stated width rule.
+
+This mirrors placing a ruler on selected chart points—but every point-selection
+and fitting rule is written down.
+""",
+        """btc = asset(BTCUSD, 1h)
+lows = pivot_price(
+    source=low(btc), direction=low, left_bars=5, right_bars=3,
+    min_prominence=0, min_separation_bars=3
+)
+higher_lows = trend_points(
+    points=lows, direction=up, min_points=5,
+    min_trend_duration=30, max_trend_duration=300, min_total_movement=0
+)
+support_line = fit_trendline(
+    points=higher_lows, method=robust_regression,
+    min_points=5, max_points=5, max_age=100,
+    min_fit_score=0, output=price
+)
+line_exists = support_line > 0
+
+entry = line_exists & cross_above(close(btc), support_line)
+execution = close(btc)""",
+        "Choose the points first, fit the line second, and compare price with the resulting numerical line last.",
+        7,
+    ),
+    _chapter(
+        "levels_ranges_features",
+        "Feature families",
+        "Levels, Zones, and Ranges",
+        """
+A support or resistance area is often a cluster of past prices rather than one
+perfect number. `cluster_points`, `price_cluster_level`, `support_zone`, and
+`resistance_zone` group confirmed points that fall within your stated tolerance.
+They can return a centre price, upper or lower boundary, touch count, or age.
+
+Range functions take another route. `range_upper` and `range_lower` look for a
+bounded historical area under width and slope limits. `range_position` then
+reports where price sits between its boundaries. Level functions can separately
+measure touches, rejections, violations, age, and break distance.
+
+The important habit is to calculate the level itself first. “Near support” is a
+later comparison whose tolerance remains under your control.
+""",
+        """btc = asset(BTCUSD, 1h)
+range_top = rolling_max(source=high(btc), lookback=50)
+range_bottom = rolling_min(source=low(btc), lookback=50)
+position = range_position(
+    source=close(btc), upper=range_top, lower=range_bottom
+)
+near_bottom = position < 0.15
+
+entry = near_bottom
+execution = close(btc)""",
+        "A level or range is a numerical object; distance, touch, break, and reaction rules are explicit later steps.",
+        6,
+    ),
+    _chapter(
+        "gap_features",
+        "Feature families",
+        "Gaps and Their Life Cycle",
+        """
+`three_bar_gap_size` measures a bullish or bearish three-candle gap using an
+explicit offset. `last_gap_upper` and `last_gap_lower` remember the most recent
+valid boundaries, while `gap_age`, `gap_fill_percentage`, and
+`active_gap_count` describe what happened after formation.
+
+This separates three questions that are often mixed together: Did a gap form?
+Where are its boundaries now? How much of it has subsequently been filled? Your
+entry condition can use any combination without asking the gap detector to make
+a trading decision.
+""",
+        """btc = asset(BTCUSD, 1h)
+bullish_gap = three_bar_gap_size(
+    high=high(btc), low=low(btc), direction=bullish, offset=2
+)
+gap_formed = bullish_gap > 0
+
+entry = gap_formed
+execution = close(btc)""",
+        "Treat formation, stored boundaries, age, active count, and fill percentage as separate measurable parts of a gap observation.",
+        6,
+    ),
+    _chapter(
+        "distance_path_features",
+        "Feature families",
+        "Distance, Path, and Movement Quality",
+        """
+Two price moves can cover the same net distance while taking very different
+paths. `path_length` adds the travelled distance, while `movement_efficiency`
+compares direct progress with that path. `direction_changes`, `acceleration`,
+`recovery_fraction`, and `maximum_excursion` describe other aspects of how a move
+developed.
+
+`normalized_distance` measures the gap between a source and reference. Supplying
+ATR or another normalizer expresses that gap in comparable units rather than raw
+dollars. This is useful when one rule should retain the same meaning across
+different price or volatility regimes.
+""",
+        """btc = asset(BTCUSD, 1h)
+atr14 = atr(high=high(btc), low=low(btc), close=close(btc), lookback=14)
+average = sma(btc, 100)
+distance_in_atr = normalized_distance(
+    source=close(btc), reference=average, normalizer=atr14, signed=true
+)
+far_above = distance_in_atr > 2
+
+entry = far_above
+execution = close(btc)""",
+        "Normalize distances when the rule should describe comparable movement rather than a fixed raw-price amount.",
         6,
     ),
     _chapter(
@@ -487,16 +900,27 @@ entry = (support > 0) & cross_above(close(btc), support)""",
         "Advanced features",
         "Events, Memory, and Adaptive Values",
         """
-`event_pulse` converts a state change or threshold event into a one-bar pulse.
-`event_count` opens a counting episode at a start pulse, counts chosen events,
-and closes at an end pulse. Its outputs can expose the completed total, held
-last total, running count, active flag, or duration. `event_window_extreme`
-remembers a high or low between event boundaries, while `event_projection`
-extends a remembered value or line.
+Some observations need a memory. Imagine keeping a notebook beside a chart. You
+write “start” when an uptrend begins, add one tally mark for each confirmed higher
+low, and close the page when the uptrend ends.
 
-Later rolling statistics, transforms, and comparisons may consume these rows.
-That is how an adaptive rule can use historical completed episodes without
-changing code or accessing future observations.
+LiteScript builds that notebook explicitly:
+
+1. First calculate the state you care about, such as `structure_state`.
+2. `event_pulse` watches that row and creates a one-candle start or end marker.
+   The start and end are not invented by `event_count`; they come from the state
+   and rules you selected.
+3. A separate event pulse marks the observation to count.
+4. `event_count` opens at the start, adds the events, and closes at the end.
+
+Choose `output=completed` to receive the total only on the closing candle,
+`held` to keep the latest finished total available, `running` for the current
+open count, `active` for 1 while the page is open, or `duration` for its age.
+`event_window_extreme` can remember the highest or lowest value inside the same
+kind of boundaries, and `event_projection` can continue a stored value or line.
+
+Rolling means and other features can summarize finished episodes. This lets a
+rule adapt to what has actually been observed so far without reading future data.
 """,
         """btc = asset(BTCUSD, 1h)
 state = structure_state(pivot_highs=high(btc), pivot_lows=low(btc))
@@ -509,7 +933,7 @@ completed_count = event_count(
 )
 average_count = rolling_mean(source=completed_count, lookback=10)
 entry = average_count > 0""",
-        "Adaptive rows remember only information available from completed or currently observed events.",
+        "You define the state, event_pulse marks its boundaries, and memory functions count or store only what became known inside those boundaries.",
         7,
     ),
     _chapter(
@@ -541,13 +965,21 @@ entry = (price > yesterday) & (smoothed > past_mean)""",
         "Active trades",
         "Runtime State and Active Conditions",
         """
-Runtime fields describe the simulation state rather than market dataframe rows.
-Use `rt.equity`, `rt.cash`, `rt.used_margin`, `rt.free_margin`, `rt.margin_level`,
-`rt.open_trades`, `rt.open_pnl`, `rt.realized_pnl`, `rt.avg_entry_price`,
-`rt.bars_since_setup_entry`, `rt.setup_active`, and `rt.setup_entry_index`.
+So far, most names described the chart. Runtime names describe the simulation at
+the current candle: how much equity and cash remain, whether a setup is active,
+how many simulated trades are open, their average entry price, and their current
+profit or loss.
 
-Comparisons containing runtime fields belong to `active_buy` or `active_exit`.
-They compile to `active_conditions`, not ordinary dataframe comparisons.
+They begin with `rt.` so you can see the difference immediately. For example,
+`close(btc)` comes from market data, while `rt.avg_entry_price` exists only after
+the simulator has opened a position.
+
+Use runtime comparisons with `active_buy` when an existing setup may add another
+entry, or with `active_exit` when current position state should reduce or close
+it. The complete reference explains `rt.equity`, `rt.cash`, `rt.used_margin`,
+`rt.free_margin`, `rt.margin_level`, `rt.open_trades`, `rt.open_pnl`,
+`rt.realized_pnl`, `rt.avg_entry_price`, `rt.bars_since_setup_entry`,
+`rt.setup_active`, and `rt.setup_entry_index` one by one.
 """,
         """btc = asset(BTCUSD, 1h)
 price = close(btc)
@@ -559,7 +991,38 @@ active_buy = all_of(
     price <= rt.avg_entry_price - 100,
 )
 active_exit = rt.open_pnl < -500""",
-        "Runtime state is evaluated by the active-trade engine and remains separate from historical feature rows.",
+        "Chart rows describe the market; `rt.` rows describe the simulated position and account at the current candle.",
+        6,
+    ),
+    _chapter(
+        "portfolio_mental_model",
+        "Portfolios",
+        "The Four Pieces of a Portfolio Script",
+        """
+A portfolio script keeps the same four-step thinking you used in the first SMA
+lesson, but several markets and positions now share one simulated account.
+
+1. **Markets** provide the chart data for each asset.
+2. **Books** keep the position state for each independent part of the portfolio.
+3. **State functions** measure the simulated account, exposure, filled orders,
+   or another book.
+4. **Orders** use chart conditions and portfolio state to open, add, reduce,
+   close, or target a position.
+
+This separation lets one asset depend on another without hiding the dependency.
+For example, a BTC order can explicitly wait until a named gold ladder is fully
+filled. The market observation, gold book, completion measurement, and BTC order
+remain four readable objects.
+""",
+        """gold = asset(gold, 1h)
+btc = asset(btcusd, 1h)
+gold_book = book(gold)
+btc_book = book(btc)
+
+gold_condition = close(gold) > sma(gold, 100)
+entry = gold_condition
+execution = close(gold)""",
+        "Portfolio logic stays readable when markets, position books, state measurements, and orders each have separate names.",
         6,
     ),
     _chapter(
@@ -841,15 +1304,28 @@ btc_hedge = order(
         "Reference",
         "How to Use the Complete Reference",
         """
-The sidebar search covers language statements, market rows, indicators,
-condition helpers, risk/configuration forms, history tools, runtime fields,
-portfolio constructors, every registered price-action feature, and every
-portfolio-state function.
+You do not need to memorize the whole language. Use the search field in the
+Academy sidebar while writing a script. You can search a name such as
+`fit_trendline`, an input such as `lookback`, or an idea such as `volatility`,
+`wick`, `event`, or `exposure`.
 
-Search by function name, input, or concept. Each result gives the LiteScript
-signature, its output or effect, and a short use note. Advanced function
-signatures remain aligned with the engine registry; the automated course test
-fails if a registered feature is missing.
+Each result contains:
+
+- the exact LiteScript spelling;
+- the inputs in the order they are normally written;
+- defaults and optional values;
+- what each recognized input means;
+- what the function returns or changes; and
+- aliases or special restrictions where they exist.
+
+Read a signature such as `sma(market, lookback=14)` this way: `market` is required;
+`lookback` may be supplied, but otherwise 14 is used. A word such as `optional`
+may be omitted. Choices separated by `|` show the accepted options.
+
+The search includes language statements, raw market rows, every indicator,
+condition and history helper, every registered feature, every runtime field,
+portfolio tools, order sizes, and every portfolio-state function. Automated
+coverage checks fail if an engine feature is absent from this reference.
 """,
         """# Search examples:
 # trendline
@@ -861,8 +1337,8 @@ fails if a registered feature is missing.
 
 btc = asset(BTCUSD, 1h)
 entry = close(btc) > 0""",
-        "The course teaches the path; the reference is the authoritative lookup while writing real scripts.",
-        3,
+        "Learn the four-step pattern; use the reference for exact names, inputs, defaults, outputs, and less common tools.",
+        4,
     ),
 ]
 
@@ -886,16 +1362,16 @@ LANGUAGE_REFERENCE_ENTRIES = [
         _reference(name, "OHLCV", f"{name}(market)", f"Returns the market's {name} dataframe row.", "Use it in arithmetic, comparisons, or advanced feature inputs.")
         for name in ("open", "high", "low", "close", "volume")
     ],
-    _reference("sma", "Indicator", "sma(market, lookback=14)", "Simple moving average.", "May also be written sma(asset, interval, lookback)."),
-    _reference("ema", "Indicator", "ema(market, lookback=14)", "Exponential moving average.", "May also be written ema(asset, interval, lookback)."),
-    _reference("rsi", "Indicator", "rsi(market, lookback=14)", "Relative Strength Index row.", "May also be written rsi(asset, interval, lookback)."),
-    _reference("bollingerupper", "Indicator", "bollingerupper(market, lookback=14)", "Upper established Bollinger row.", "Aliases: bollinger_upper, bb_upper."),
-    _reference("bollingermid", "Indicator", "bollingermid(market, lookback=14)", "Middle established Bollinger row.", "Aliases: bollinger_mid, bb_mid."),
-    _reference("bollingerlower", "Indicator", "bollingerlower(market, lookback=14)", "Lower established Bollinger row.", "Aliases: bollinger_lower, bb_lower."),
-    _reference("bollingerwidth", "Indicator", "bollingerwidth(market, lookback=14)", "Established Bollinger-width row.", "Aliases: bollinger_width, bb_width."),
-    _reference("macdline", "Indicator", "macdline(market)", "Established MACD line row.", "Alias: macd_line."),
-    _reference("macdsignal", "Indicator", "macdsignal(market)", "Established MACD signal row.", "Alias: macd_signal."),
-    _reference("macdhist", "Indicator", "macdhist(market)", "Established MACD histogram row.", "Alias: macd_hist."),
+    _reference("sma", "Indicator", "sma(market, lookback=14)", "Calculates the arithmetic mean of the market's latest closing prices over the selected number of candles.", "**Inputs:** `market` is a named asset and interval; `lookback` is the candle count and defaults to 14. You may also write `sma(asset, interval, lookback)`. **Output:** one moving-average price on each candle after enough history exists."),
+    _reference("ema", "Indicator", "ema(market, lookback=14)", "Calculates a moving average that gives more weight to recent closing prices than older ones.", "**Inputs:** `market` is a named asset and interval; `lookback` controls how quickly the average reacts and defaults to 14. You may also write `ema(asset, interval, lookback)`. **Output:** one exponential-average price per candle."),
+    _reference("rsi", "Indicator", "rsi(market, lookback=14)", "Compares smoothed upward and downward closing-price changes and returns a value from 0 to 100.", "**Inputs:** `market` is a named asset and interval; `lookback` controls the smoothing period and defaults to 14. You may also write `rsi(asset, interval, lookback)`. **Output:** one RSI value per candle; thresholds only become conditions when you explicitly compare the row."),
+    _reference("bollingerupper", "Indicator", "bollingerupper(market, lookback=14)", "Returns the rolling closing-price mean plus two rolling standard deviations.", "**Inputs:** `market` and a `lookback` that defaults to 14. **Output:** the upper band price. Aliases: `bollinger_upper`, `bb_upper`."),
+    _reference("bollingermid", "Indicator", "bollingermid(market, lookback=14)", "Returns the rolling mean used as the centre of the Bollinger bands.", "**Inputs:** `market` and a `lookback` that defaults to 14. **Output:** the middle-band price. Aliases: `bollinger_mid`, `bb_mid`."),
+    _reference("bollingerlower", "Indicator", "bollingerlower(market, lookback=14)", "Returns the rolling closing-price mean minus two rolling standard deviations.", "**Inputs:** `market` and a `lookback` that defaults to 14. **Output:** the lower-band price. Aliases: `bollinger_lower`, `bb_lower`."),
+    _reference("bollingerwidth", "Indicator", "bollingerwidth(market, lookback=14)", "Measures the raw price distance between the upper and lower Bollinger bands.", "**Inputs:** `market` and a `lookback` that defaults to 14. **Output:** upper band minus lower band in price units. Aliases: `bollinger_width`, `bb_width`."),
+    _reference("macdline", "Indicator", "macdline(market)", "Returns the difference between the established 12-candle and 26-candle exponential moving averages.", "**Input:** one market. **Output:** the MACD line. Its periods are currently fixed by the engine. Alias: `macd_line`."),
+    _reference("macdsignal", "Indicator", "macdsignal(market)", "Returns the established 9-candle exponential average of the MACD line.", "**Input:** one market. **Output:** the MACD signal line. Its periods are currently fixed by the engine. Alias: `macd_signal`."),
+    _reference("macdhist", "Indicator", "macdhist(market)", "Returns the distance between the MACD line and its signal line.", "**Input:** one market. **Output:** `macdline - macdsignal`; positive and negative values show which line is higher. Alias: `macd_hist`."),
     _reference("arithmetic", "Expression", "a + b | a - b | a * b | a / b", "Combines numerical rows and numbers.", "Parentheses control evaluation order."),
     _reference("abs", "Expression", "abs(value)", "Returns an absolute-value expression.", "Accepts a numerical row or calculated expression."),
     _reference("comparison", "Condition", "a > b | >= | < | <= | == | !=", "Turns numerical or runtime values into a boolean.", "Chained comparisons must be written as separate named conditions."),
@@ -959,6 +1435,112 @@ def _lite_signature(signature: str) -> str:
     return str(signature).replace(";", ",")
 
 
+def _named_lite_signature(function_name: str, signature: str) -> str:
+    """Turn grouped engine signatures into one exact LiteScript function call."""
+
+    readable = _lite_signature(signature)
+    open_index = readable.find("(")
+    close_index = readable.rfind(")")
+    if open_index < 0 or close_index < open_index:
+        return f"{function_name}(named_inputs...)"
+    return f"{function_name}{readable[open_index:close_index + 1]}"
+
+
+_PARAMETER_HELP = {
+    "source": "the numerical row this function examines",
+    "reference": "the row or value used as the comparison baseline",
+    "open": "the candle opening-price row",
+    "high": "the candle high-price row",
+    "low": "the candle low-price row",
+    "close": "the candle closing-price row",
+    "lookback": "how many completed candles are included in the rolling calculation",
+    "bars": "a candle count or historical offset",
+    "left_bars": "candles to the left that a pivot must exceed",
+    "right_bars": "candles that must close on the right before a pivot is confirmed",
+    "direction": "which direction, side, or crossing the function should measure",
+    "normalizer": "an optional scale such as ATR that converts raw distance into comparable units",
+    "points": "a sparse row of previously detected prices or structural points",
+    "pivots": "a sparse row created by a pivot-detection feature",
+    "pivot_highs": "a sparse row containing confirmed high pivots",
+    "pivot_lows": "a sparse row containing confirmed low pivots",
+    "min_points": "the fewest valid points required before an output exists",
+    "max_points": "the largest number of recent points used in the calculation",
+    "min_prominence": "the minimum size or prominence required for a pivot",
+    "min_separation_bars": "the minimum candle distance between accepted observations",
+    "min_trend_duration": "the minimum candles over which the structural sequence must persist",
+    "max_trend_duration": "the maximum candles allowed for the structural sequence",
+    "min_total_movement": "the minimum total movement required across the sequence",
+    "method": "the predefined calculation or fitting method to use",
+    "quantile": "the selected quantile when a quantile-based method is used",
+    "output": "which measurement the function returns, such as price, slope, age, or state",
+    "max_age": "how many candles an old object may remain available",
+    "maximum_age": "how many candles an old object may remain available",
+    "min_fit_score": "the lowest accepted numerical quality score for a fitted object",
+    "fit_score": "a previously calculated fit-quality row",
+    "slope": "a previously calculated slope row",
+    "average_error": "the average distance between observations and a fitted object",
+    "tolerance": "the allowed distance around a level or object",
+    "level": "the numerical price level being measured",
+    "upper": "the upper boundary row",
+    "lower": "the lower boundary row",
+    "width_method": "how a channel or zone width is calculated",
+    "width_value": "the multiplier or size used by the selected width method",
+    "max_width": "the largest accepted range width",
+    "max_slope": "the steepest accepted range slope",
+    "selection": "which valid candidate is kept when several exist",
+    "event": "a previously created pulse or event row to count or remember",
+    "start_event": "the pulse that opens a measurement episode",
+    "end_event": "the pulse that closes a measurement episode",
+    "event_mode": "how values in the event row are recognized as events",
+    "event_value": "the numerical event value to match when the chosen mode needs one",
+    "maximum_duration": "an optional candle limit for an unfinished episode",
+    "include_start": "whether the opening candle is included in the measurement",
+    "include_end": "whether the closing candle is included in the measurement",
+    "restart_on_new_start": "whether a new start resets an already open episode",
+    "reopen_on_boundary": "whether a repeated boundary closes one episode and starts the next",
+    "mode": "the predefined behavior or event type selected for this function",
+    "value": "the numerical value watched, stored, or transformed",
+    "operation": "the aggregation applied to the selected values",
+    "statistic": "the summary measure returned by the function",
+    "percentile": "the requested rank or percentile threshold",
+    "minimum": "the lower accepted value or bound",
+    "maximum": "the upper accepted value or bound",
+    "multiplier": "the amount by which the source is multiplied",
+    "offset": "a fixed addition, lag, or candle separation depending on the function",
+    "signed": "whether the output preserves direction with positive and negative signs",
+    "unit": "whether movement is expressed as price, percent, or another supported unit",
+    "degree": "the degree of the fitted curve",
+    "count": "a required number of observations or events",
+    "observations": "the row or number of observations being summarized",
+    "minimum_observations": "the fewest valid observations required for an output",
+    "touch_count": "a previously measured number of touches",
+    "violation_count": "a previously measured number of violations",
+    "volatility": "the volatility row used as an input or dynamic scale",
+    "change_window": "the candle window over which change is measured",
+    "observation_bars": "the candle window in which observations are collected",
+    "acceleration_bars": "the candle separation used to measure acceleration",
+    "minimum_change": "the smallest change accepted as a direction change",
+    "min_distance": "the minimum distance required between selected points",
+    "min_segment_bars": "the minimum length of one fitted piece or segment",
+    "excursion_reference": "the baseline used when measuring maximum excursion",
+    "recovery_reference": "the baseline used when measuring recovery",
+    "target_state": "the state code the function is waiting for",
+    "structure_state": "a previously calculated numerical market-structure state",
+}
+
+
+def _parameter_guide(signature: str) -> str:
+    """Explain every recognized input that appears in one reference signature."""
+
+    notes: list[str] = []
+    for name, explanation in _PARAMETER_HELP.items():
+        if re.search(rf"\b{re.escape(name)}\b", signature):
+            notes.append(f"- `{name}`: {explanation}.")
+    if not notes:
+        return ""
+    return "\n\n**Input guide**\n\n" + "\n".join(notes)
+
+
 _engine_reference_by_name_kind = {
     (str(entry["name"]), str(entry["kind"])): entry
     for entry in ENGINE_REFERENCE_ENTRIES
@@ -968,8 +1550,14 @@ _engine_reference_by_name_kind = {
 FEATURE_REFERENCE_ENTRIES = []
 for feature_name, registered in sorted(FEATURE_REGISTRY.items()):
     source = _engine_reference_by_name_kind.get((feature_name, "Advanced feature"))
+    source_usage = str(source.get("usage", "")) if source is not None else ""
+    detailed_usage = (
+        source_usage
+        if "**Inputs:**" in source_usage or "**Example:**" in source_usage
+        else ""
+    )
     signature = (
-        _lite_signature(source["signature"])
+        _named_lite_signature(feature_name, source["signature"])
         if source is not None
         else f"{feature_name}(named_inputs...)"
     )
@@ -984,9 +1572,15 @@ for feature_name, registered in sorted(FEATURE_REGISTRY.items()):
             "Advanced feature",
             f"result = {signature}",
             str(source.get("description") if source else registered.description),
-            "Assign the call to a unique name. Pass dataframe rows or earlier named features "
-            "as inputs; the assigned result becomes a numerical row for later features or comparisons."
-            + positional_note,
+            (detailed_usage + "\n\n" if detailed_usage else "")
+            + "**LiteScript use:** Give the result a clear name on the left of `=`. "
+            "Supply chart rows, indicators, or earlier named features where the signature asks "
+            "for inputs. Values marked optional may be omitted; displayed defaults are used when "
+            "you omit them. The result becomes a numerical row that a later feature or comparison "
+            "can use. Structural functions may return no value on candles where no valid structure "
+            "exists."
+            + positional_note
+            + _parameter_guide(signature),
         )
     )
 
@@ -1002,15 +1596,27 @@ for state_name in sorted(_STATE_FUNCTIONS):
             ),
             None,
         )
-    signature = _lite_signature(source["signature"]) if source else f"{state_name}(named_inputs...)"
+    source_usage = str(source.get("usage", "")) if source is not None else ""
+    detailed_usage = (
+        source_usage
+        if "**Inputs:**" in source_usage or "**Example:**" in source_usage
+        else ""
+    )
+    signature = (
+        _named_lite_signature(state_name, source["signature"])
+        if source else f"{state_name}(named_inputs...)"
+    )
     STATE_REFERENCE_ENTRIES.append(
         _reference(
             state_name,
             "Portfolio state",
             f"state_name = {signature}",
             str(source.get("description") if source else "Current portfolio-state calculation."),
-            "Assign it before later state calculations or order rules that reference its name. "
-            "Calls without dataframe-column inputs compile to portfolio.state_features.",
+            (detailed_usage + "\n\n" if detailed_usage else "")
+            + "**LiteScript use:** Assign it before any later state calculation or order rule that "
+            "references its name. It reads the portfolio simulation state at that candle and "
+            "returns one numerical value for later state conditions or state-based sizing."
+            + _parameter_guide(signature),
         )
     )
 
