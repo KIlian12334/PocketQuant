@@ -5384,10 +5384,6 @@ def render_natural_language_chat_workspace():
         if free_preview and messages:
             tutorial_stage = _render_free_tutorial_next_step(chat, usage)
 
-    if rendered_scroll_target:
-        st.session_state.pop("_nl_scroll_to_result_run_id", None)
-        _scroll_to_chat_result(rendered_scroll_target)
-
     remaining = int(usage.get("remaining", 0) or 0) if free_preview else 1
     temporarily_unavailable = bool(usage.get("temporarily_unavailable"))
     if free_preview and remaining > 0:
@@ -5414,6 +5410,12 @@ def render_natural_language_chat_workspace():
 
     if free_preview and remaining <= 0 and not temporarily_unavailable:
         _render_upgrade_offer(key_prefix="free_nl", exhausted=True)
+
+    # This must be the final UI delta in the workspace. Streamlit mounts the
+    # chat input late, and scrolling earlier lets that input steal focus again.
+    if rendered_scroll_target:
+        st.session_state.pop("_nl_scroll_to_result_run_id", None)
+        _scroll_to_chat_result(rendered_scroll_target)
 
     return inline_status
 
