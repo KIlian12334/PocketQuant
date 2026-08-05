@@ -553,6 +553,14 @@ def _handle_workspace_navigation_change() -> None:
         st.session_state.workspace_mode = selection
 
 
+def _reset_session_for_account_transition() -> None:
+    """Remove every account-owned value before another Firebase user can load."""
+
+    for key in list(st.session_state.keys()):
+        st.session_state.pop(key, None)
+    st.session_state.auth_logout_nonce = str(time.time_ns())
+
+
 def render_access_gate():
     if not ACCESS_GATE_ENABLED:
         return
@@ -575,6 +583,7 @@ def render_access_gate():
             except Exception:
                 st.error("The sign-in could not be verified. Please try again.")
             else:
+                _reset_session_for_account_transition()
                 st.session_state.auth_uid = identity["uid"]
                 st.session_state.auth_email = identity["email"]
                 st.session_state.auth_display_name = identity["display_name"]
@@ -591,33 +600,7 @@ def render_access_gate():
 
 
 def _sign_out_current_user() -> None:
-    for key in (
-        "auth_uid",
-        "auth_email",
-        "auth_display_name",
-        "auth_provider",
-        "auth_email_verified",
-        "auth_expires_at",
-        "beta_access_granted",
-        "_access_tier",
-        "_billing_state",
-        "_billing_state_loaded_at",
-        "_billing_error",
-        "_billing_checkout_url",
-        "_internal_access_state",
-        "_internal_access_state_loaded_at",
-        "_internal_access_error",
-        "_free_prompt_usage",
-        "_free_usage_loaded_at",
-        "_free_usage_error",
-        "_billing_return_notice",
-        "_cloud_workspace_loaded",
-        "_cloud_last_saved_fingerprint",
-        "_cloud_last_saved_at",
-        "_cloud_persistence_error",
-    ):
-        st.session_state.pop(key, None)
-    st.session_state.auth_logout_nonce = str(time.time_ns())
+    _reset_session_for_account_transition()
 
 
 render_access_gate()
@@ -4860,20 +4843,25 @@ def _render_upgrade_offer(*, key_prefix: str, exhausted: bool) -> None:
     accepted_terms = False
     requested_early_access = False
     if legal_ready:
-        with st.expander("Price, terms and cancellation", expanded=False):
+        st.markdown("#### Before continuing to Stripe")
+        st.caption(
+            "€6.99 per month. Cancel monthly. Your subscription unlocks the full "
+            "research workspace; live trading is not included."
+        )
+        accepted_terms = st.checkbox(
+            "Ich habe die Nutzungsbedingungen und die Widerrufsbelehrung "
+            "gelesen und akzeptiere sie.",
+            key=f"{key_prefix}_terms_accepted",
+        )
+        requested_early_access = st.checkbox(
+            "Ich verlange ausdrücklich, dass PocketQuant mir den digitalen "
+            "Zugang bereits vor Ablauf der 14-tägigen Widerrufsfrist bereitstellt. "
+            "Mir ist bekannt, dass bei einem Widerruf ein anteiliger Betrag für "
+            "bereits erbrachte Leistungen anfallen kann.",
+            key=f"{key_prefix}_early_access_requested",
+        )
+        with st.expander("Read price details, terms and cancellation", expanded=False):
             st.markdown(legal_terms.precontract_markdown(legal_profile))
-            accepted_terms = st.checkbox(
-                "Ich habe die Nutzungsbedingungen und die Widerrufsbelehrung "
-                "gelesen und akzeptiere sie.",
-                key=f"{key_prefix}_terms_accepted",
-            )
-            requested_early_access = st.checkbox(
-                "Ich verlange ausdrücklich, dass PocketQuant mir den digitalen "
-                "Zugang bereits vor Ablauf der 14-tägigen Widerrufsfrist bereitstellt. "
-                "Mir ist bekannt, dass bei einem Widerruf ein anteiliger Betrag für "
-                "bereits erbrachte Leistungen anfallen kann.",
-                key=f"{key_prefix}_early_access_requested",
-            )
     else:
         st.error("Checkout is temporarily unavailable.")
 
@@ -4904,13 +4892,16 @@ def _render_upgrade_offer(*, key_prefix: str, exhausted: bool) -> None:
                     str(st.session_state.get("auth_email", "")),
                     billing_state,
                 )
+            except billing_service.BillingConfigurationError as exc:
+                st.error(str(exc))
             except Exception:
                 st.error("Secure checkout is temporarily unavailable.")
             else:
                 st.session_state._billing_checkout_url = checkout_url
         if checkout_url:
+            st.success("Your secure Stripe checkout is ready.")
             st.link_button(
-                "Continue securely to Stripe",
+                "Open Stripe Checkout",
                 checkout_url,
                 use_container_width=True,
                 type="primary",
@@ -4926,6 +4917,11 @@ def _render_upgrade_offer(*, key_prefix: str, exhausted: bool) -> None:
         _current_access_tier(force_billing_refresh=True)
         st.rerun()
     _render_beta_access_code(key_prefix=key_prefix)
+
+
+@st.dialog("Unlock PocketQuant", width="large")
+def _free_upgrade_dialog() -> None:
+    _render_upgrade_offer(key_prefix="free_upgrade_dialog", exhausted=False)
 
 
 def _open_free_preview_custom_input(chat: dict) -> None:
@@ -5254,8 +5250,12 @@ def render_natural_language_chat_workspace():
     remaining = int(usage.get("remaining", 0) or 0) if free_preview else 1
     temporarily_unavailable = bool(usage.get("temporarily_unavailable"))
     if free_preview and remaining > 0:
-        with st.expander("Unlock the full workspace · €6.99/month", expanded=False):
-            _render_upgrade_offer(key_prefix="free_nl_early", exhausted=False)
+        if st.button(
+            "Unlock the full workspace · €6.99/month",
+            key=f"open_free_upgrade_{chat['id']}",
+            use_container_width=True,
+        ):
+            _free_upgrade_dialog()
     free_input_available = tutorial_stage in {"custom", "risk_complete"}
     if not free_preview or (remaining > 0 and free_input_available):
         prompt = st.chat_input(

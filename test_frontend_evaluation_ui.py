@@ -145,6 +145,32 @@ class FrontendEvaluationUiTests(unittest.TestCase):
         )
         self.assertNotIn('st.markdown("## PocketQuant Beta")', source)
 
+    def test_account_switch_clears_workspace_and_checkout_state(self):
+        source = Path("frontend.py").read_text(encoding="utf-8")
+        self.assertIn("def _reset_session_for_account_transition()", source)
+        self.assertIn("for key in list(st.session_state.keys())", source)
+        authentication_branch = source.split(
+            'auth_result.get("event") == "authenticated"', 1
+        )[1].split("st.stop()", 1)[0]
+        self.assertLess(
+            authentication_branch.index("_reset_session_for_account_transition()"),
+            authentication_branch.index("st.session_state.auth_uid"),
+        )
+        signout_function = source.split("def _sign_out_current_user()", 1)[1].split(
+            "render_access_gate()", 1
+        )[0]
+        self.assertIn("_reset_session_for_account_transition()", signout_function)
+
+    def test_free_checkout_uses_a_dialog_without_nested_upgrade_expanders(self):
+        source = Path("frontend.py").read_text(encoding="utf-8")
+        self.assertIn('@st.dialog("Unlock PocketQuant", width="large")', source)
+        self.assertIn("def _free_upgrade_dialog()", source)
+        self.assertIn('"Open Stripe Checkout"', source)
+        self.assertNotIn(
+            'with st.expander("Unlock the full workspace · €6.99/month"',
+            source,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

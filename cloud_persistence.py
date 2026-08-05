@@ -331,5 +331,5 @@ def apply_workspace_to_state(workspace: dict | None, state: Any) -> None:
             state[key] = copy.deepcopy(value)
     for key in ("nl_chats", "research_chats", "dsl_projects"):
         value = workspace.get(key)
-        if isinstance(value, list) and value:
+        if isinstance(value, list):
             state[key] = copy.deepcopy(value)

@@ -103,3 +103,27 @@ def test_apply_workspace_restores_preferences_and_project_collections():
     assert state["nl_chats"] == [{"id": "chat-1"}]
     state["nl_chats"][0]["id"] = "changed"
     assert workspace == original
+
+
+def test_empty_account_collections_replace_stale_browser_state():
+    state = {
+        "nl_chats": [{"id": "another-users-chat"}],
+        "research_chats": [{"id": "another-users-research"}],
+        "dsl_projects": [{"id": "another-users-project"}],
+    }
+
+    cloud_persistence.apply_workspace_to_state(
+        {
+            "preferences": {},
+            "nl_chats": [],
+            "research_chats": [],
+            "dsl_projects": [],
+        },
+        state,
+    )
+
+    assert state == {
+        "nl_chats": [],
+        "research_chats": [],
+        "dsl_projects": [],
+    }
