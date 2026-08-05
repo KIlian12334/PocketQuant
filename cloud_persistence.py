@@ -20,18 +20,28 @@ from typing import Any
 PROFILE_COLLECTION = "pocketquant_beta_profiles"
 STATE_VERSION = 1
 WORKSPACE_RESET_FIELD = "reset_workspace_on_next_load"
-WORKSPACE_COLLECTIONS = ("nl_chats", "research_chats", "dsl_projects", "state")
+WORKSPACE_COLLECTIONS = (
+    "nl_chats",
+    "research_chats",
+    "dsl_projects",
+    "litescript_projects",
+    "state",
+)
 
 PREFERENCE_KEYS = (
     "active_nl_chat_id",
     "active_research_chat_id",
     "active_dsl_project_id",
+    "active_litescript_project_id",
     "education_completed_ids",
     "education_chapter_id",
+    "litescript_education_completed_ids",
+    "litescript_education_chapter_id",
     "selected_llm_model",
     "selected_reasoning_effort",
     "strategy_capability_mode",
     "selected_editor_theme",
+    "selected_litescript_editor_theme",
     "selected_prompt_theme",
     "calibration_enabled",
     "calibration_percent",
@@ -186,6 +196,21 @@ def compact_dsl_project(project: dict, order_index: int = 0) -> dict:
     )
 
 
+def compact_litescript_project(project: dict, order_index: int = 0) -> dict:
+    """Persist LiteScript source and its last deterministic translation."""
+
+    return _json_safe(
+        {
+            "id": str(project.get("id", "")),
+            "title": str(project.get("title", "Untitled LiteScript")),
+            "code": str(project.get("code", "")),
+            "compiled_strategy": copy.deepcopy(project.get("compiled_strategy")),
+            "created_at": str(project.get("created_at", "")),
+            "order_index": int(order_index),
+        }
+    )
+
+
 def compact_workspace(state: Any) -> dict:
     get = state.get
     preferences = {
@@ -209,6 +234,11 @@ def compact_workspace(state: Any) -> dict:
         "dsl_projects": [
             compact_dsl_project(project, index)
             for index, project in enumerate(get("dsl_projects", []))
+            if isinstance(project, dict) and project.get("id")
+        ],
+        "litescript_projects": [
+            compact_litescript_project(project, index)
+            for index, project in enumerate(get("litescript_projects", []))
             if isinstance(project, dict) and project.get("id")
         ],
     }
@@ -276,6 +306,9 @@ def load_workspace(profile_id: str, client=None) -> dict | None:
         "nl_chats": _load_documents(profile_ref, "nl_chats"),
         "research_chats": _load_documents(profile_ref, "research_chats"),
         "dsl_projects": _load_documents(profile_ref, "dsl_projects"),
+        "litescript_projects": _load_documents(
+            profile_ref, "litescript_projects"
+        ),
     }
 
 
@@ -367,6 +400,11 @@ def save_workspace(
         profile_ref.collection("dsl_projects"),
         workspace["dsl_projects"],
     )
+    _replace_collection(
+        batch,
+        profile_ref.collection("litescript_projects"),
+        workspace["litescript_projects"],
+    )
     batch.commit()
 
 
@@ -376,7 +414,12 @@ def apply_workspace_to_state(workspace: dict | None, state: Any) -> None:
     for key, value in workspace.get("preferences", {}).items():
         if key in PREFERENCE_KEYS:
             state[key] = copy.deepcopy(value)
-    for key in ("nl_chats", "research_chats", "dsl_projects"):
+    for key in (
+        "nl_chats",
+        "research_chats",
+        "dsl_projects",
+        "litescript_projects",
+    ):
         value = workspace.get(key)
         if isinstance(value, list):
             state[key] = copy.deepcopy(value)

@@ -44,6 +44,37 @@ class FrontendEvaluationUiTests(unittest.TestCase):
         self.assertEqual(nl_calibration.value, 40)
         self.assertEqual(nl_window.value, (41, 80))
 
+    def test_litescript_and_academy_are_independent_workspaces(self):
+        source = Path("frontend.py").read_text(encoding="utf-8")
+        for expected in (
+            'app_mode == "LiteScript"',
+            'app_mode == "LiteScript Academy"',
+            "def render_litescript_editor()",
+            "def render_litescript_compiler_panel(source: str)",
+            "def render_litescript_academy()",
+            "compile_litescript(",
+            'key="litescript_run_backtest"',
+            'key="litescript_compile_preview"',
+            "Exact compiled Quant Script",
+        ):
+            self.assertIn(expected, source)
+
+        app = AppTest.from_file("frontend.py", default_timeout=30)
+        app.session_state["workspace_mode"] = "LiteScript"
+        app.run()
+        self.assertFalse(app.exception)
+        self.assertIn("Run Backtest", [button.label for button in app.button])
+        self.assertIn("Compile preview", [button.label for button in app.button])
+
+        academy = AppTest.from_file("frontend.py", default_timeout=30)
+        academy.session_state["workspace_mode"] = "LiteScript Academy"
+        academy.run()
+        self.assertFalse(academy.exception)
+        self.assertIn(
+            "Try it in LiteScript",
+            [button.label for button in academy.button],
+        )
+
     def test_prompt_variants_and_confidence_ui_are_removed(self):
         source = Path("frontend.py").read_text(encoding="utf-8")
         for removed_text in (

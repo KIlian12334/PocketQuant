@@ -183,6 +183,31 @@ def test_legacy_merge_is_exact_lossless_compatibility_path():
     assert strategy["future_engine_field"] == {"kept": True}
 
 
+def test_named_order_group_can_be_referenced_after_its_declaration():
+    strategy = compile_quant_script(
+        """
+        btc = asset(BTCUSD, 1h)
+        btc_book = book(btc)
+        floor = rolling_min(source=low(btc), lookback=20)
+        ceiling = rolling_max(source=high(btc), lookback=20)
+        touch = close(btc) <= ceiling
+        entry = touch
+        entries = ladder(book=btc_book, activate=edge(touch), upper=ceiling,
+                         lower=floor, orders=3, side=buy,
+                         size=activation_equity(2%))
+        entries_complete = order_group_complete(group=entries)
+        close_rule = order(state=entries_complete == 1, book=btc_book,
+                           action=close, trigger=on_true_edge)
+        """,
+        validate=True,
+    )
+
+    assert "entries" in strategy["portfolio"]["order_groups"]
+    assert strategy["portfolio"]["state_features"]["entries_complete"] == (
+        "order_group_complete(group=entries)"
+    )
+
+
 def test_parser_rejects_python_execution_and_missing_entry():
     with pytest.raises(QuantScriptError, match="Only named declarations"):
         compile_quant_script("import os")

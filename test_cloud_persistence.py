@@ -68,6 +68,14 @@ def test_compact_workspace_keeps_reconstructable_state_without_large_frames():
                 "copilot_messages": [],
             }
         ],
+        "litescript_projects": [
+            {
+                "id": "lite-1",
+                "title": "Readable trend",
+                "code": "entry = close(asset(btcusd, 1h)) > 0",
+                "compiled_strategy": {"strategy_id": "readable"},
+            }
+        ],
     }
 
     workspace = cloud_persistence.compact_workspace(state)
@@ -84,18 +92,25 @@ def test_compact_workspace_keeps_reconstructable_state_without_large_frames():
     research_result = workspace["research_chats"][0]["messages"][0]["research_result"]
     assert research_result["studies"] == []
     assert workspace["dsl_projects"][0]["code"] == '{"strategy_id":"trend"}'
+    assert workspace["litescript_projects"][0]["code"].startswith("entry =")
+    assert workspace["litescript_projects"][0]["compiled_strategy"] == {
+        "strategy_id": "readable"
+    }
 
 
 def test_apply_workspace_restores_preferences_and_project_collections():
     workspace = {
         "preferences": {
             "active_dsl_project_id": "dsl-1",
+            "active_litescript_project_id": "lite-1",
+            "litescript_education_chapter_id": "first_script",
             "workspace_mode": "DSL Coding",
             "not_a_supported_preference": "ignored",
         },
         "nl_chats": [{"id": "chat-1"}],
         "research_chats": [{"id": "research-1"}],
         "dsl_projects": [{"id": "dsl-1", "code": "{}"}],
+        "litescript_projects": [{"id": "lite-1", "code": "entry = true"}],
     }
     original = copy.deepcopy(workspace)
     state = {}
@@ -103,6 +118,8 @@ def test_apply_workspace_restores_preferences_and_project_collections():
     cloud_persistence.apply_workspace_to_state(workspace, state)
 
     assert state["active_dsl_project_id"] == "dsl-1"
+    assert state["active_litescript_project_id"] == "lite-1"
+    assert state["litescript_education_chapter_id"] == "first_script"
     assert state["workspace_mode"] == "DSL Coding"
     assert "not_a_supported_preference" not in state
     assert state["nl_chats"] == [{"id": "chat-1"}]
@@ -115,6 +132,7 @@ def test_empty_account_collections_replace_stale_browser_state():
         "nl_chats": [{"id": "another-users-chat"}],
         "research_chats": [{"id": "another-users-research"}],
         "dsl_projects": [{"id": "another-users-project"}],
+        "litescript_projects": [{"id": "another-users-lite-project"}],
     }
 
     cloud_persistence.apply_workspace_to_state(
@@ -123,6 +141,7 @@ def test_empty_account_collections_replace_stale_browser_state():
             "nl_chats": [],
             "research_chats": [],
             "dsl_projects": [],
+            "litescript_projects": [],
         },
         state,
     )
@@ -131,6 +150,7 @@ def test_empty_account_collections_replace_stale_browser_state():
         "nl_chats": [],
         "research_chats": [],
         "dsl_projects": [],
+        "litescript_projects": [],
     }
 
 

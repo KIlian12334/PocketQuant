@@ -1,6 +1,6 @@
-"""Human-readable, lossless translation layer for the PocketQuant JSON DSL.
+"""LiteScript: human-readable, lossless translation for PocketQuant Quant Script.
 
-Quant Script is deliberately *not* a second backtester.  This module only turns
+LiteScript is deliberately *not* a second backtester.  This module only turns
 small, Python-like declarations into the existing deterministic strategy object.
 The current feature compiler, comparison compiler, simulator, risk engine and
 portfolio engine remain the sole execution path.
@@ -52,7 +52,7 @@ from typing import Any, Iterable, Mapping, Sequence
 
 
 class QuantScriptError(ValueError):
-    """A source-located Quant Script compilation error."""
+    """A source-located LiteScript compilation error."""
 
 
 @dataclass(frozen=True)
@@ -297,7 +297,7 @@ _RISK_KEYS = {
 def _rewrite_source(source: str) -> str:
     """Rewrite percent/duration sugar outside quoted strings and comments."""
 
-    # Triple-quoted snippets are the natural way to embed Quant Script in
+    # Triple-quoted snippets are the natural way to embed LiteScript in
     # Python tests, notebooks, and the Streamlit editor.  Ignore their common
     # presentation indentation while preserving indentation that is actually
     # part of the language.
@@ -554,8 +554,12 @@ class _Compiler:
             value = Expression(f"({name})", runtime=True)
         elif isinstance(value, Ladder):
             self.order_groups[name] = self.compile_ladder(name, value.values, node)
+            # Later state functions refer to the assigned order-group name, not
+            # to the constructor object itself.
+            value = Symbol(name)
         elif isinstance(value, OrderRule):
             self.order_rules.append(self.compile_order(name, value.values, node))
+            value = Symbol(name)
         elif isinstance(value, Config):
             self.apply_config(value.values, node)
             return
@@ -652,7 +656,7 @@ class _Compiler:
 
     def call(self, node: ast.Call) -> Any:
         if not isinstance(node.func, ast.Name):
-            raise self.error(node, "Quant Script calls must use a plain function name.")
+            raise self.error(node, "LiteScript calls must use a plain function name.")
         name = node.func.id.lower()
         args = tuple(self.evaluate(arg) for arg in node.args)
         kwargs = {kw.arg: self.evaluate(kw.value) for kw in node.keywords if kw.arg}
@@ -1143,7 +1147,7 @@ class _Compiler:
 
     def finish(self) -> dict[str, Any]:
         if not self.actions["entry"] and "entry_if" not in self.legacy:
-            raise QuantScriptError("Quant Script requires at least one entry rule.")
+            raise QuantScriptError("LiteScript requires at least one entry rule.")
         strategy: dict[str, Any] = {
             "strategy_id": str(self.config.get("strategy_id", "quant_script_strategy")),
             "direction": str(self.config.get("direction", "long")),
@@ -1268,7 +1272,7 @@ class _Compiler:
 
 
 def compile_quant_script(source: str, *, validate: bool = False) -> dict[str, Any]:
-    """Translate human Quant Script into the existing PocketQuant strategy dict.
+    """Translate LiteScript into the existing PocketQuant strategy dictionary.
 
     ``validate=True`` forwards a deep copy to the existing backtester contract
     validator.  Translation itself never imports or mutates the backtester.
@@ -1298,9 +1302,28 @@ def quant_script_to_json(source: str, *, validate: bool = False, indent: int = 2
     )
 
 
+def compile_litescript(source: str, *, validate: bool = False) -> dict[str, Any]:
+    """Public product-named alias for :func:`compile_quant_script`."""
+
+    return compile_quant_script(source, validate=validate)
+
+
+def litescript_to_json(
+    source: str,
+    *,
+    validate: bool = False,
+    indent: int = 2,
+) -> str:
+    """Translate LiteScript and return formatted existing Quant Script JSON."""
+
+    return quant_script_to_json(source, validate=validate, indent=indent)
+
+
 __all__ = [
     "QuantScriptError",
     "compile_quant_script",
+    "compile_litescript",
     "translate_quant_script",
     "quant_script_to_json",
+    "litescript_to_json",
 ]

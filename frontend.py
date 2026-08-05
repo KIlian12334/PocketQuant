@@ -43,6 +43,12 @@ from education_curriculum import (
     EDUCATION_CHAPTERS as STRUCTURED_EDUCATION_CHAPTERS,
     REFERENCE_ENTRIES as EDUCATION_REFERENCE_ENTRIES,
 )
+from litescript_education import (
+    DEFAULT_LITESCRIPT,
+    LITESCRIPT_CHAPTERS,
+    LITESCRIPT_REFERENCE_ENTRIES,
+)
+from quant_script import QuantScriptError, compile_litescript
 from strategy_generation import (
     CAPABILITY_ADVANCED,
     CAPABILITY_NORMAL,
@@ -880,10 +886,12 @@ st.markdown(
         color: #282a30;
         box-shadow: none;
     }
-    [class*="st-key-edu_nav_"] {
+    [class*="st-key-edu_nav_"],
+    [class*="st-key-lite_edu_nav_"] {
         margin-bottom: -0.3rem;
     }
-    [class*="st-key-edu_nav_"] .stButton > button {
+    [class*="st-key-edu_nav_"] .stButton > button,
+    [class*="st-key-lite_edu_nav_"] .stButton > button {
         min-height: 2rem;
         justify-content: flex-start;
         padding: 0.3rem 0.55rem;
@@ -893,19 +901,22 @@ st.markdown(
         box-shadow: none;
         color: #333333;
     }
-    [class*="st-key-edu_nav_"] .stButton > button:hover {
+    [class*="st-key-edu_nav_"] .stButton > button:hover,
+    [class*="st-key-lite_edu_nav_"] .stButton > button:hover {
         border: 0;
         background: #eeeeee;
         box-shadow: none;
     }
-    [class*="st-key-edu_nav_"] .stButton > button[kind="primary"] {
+    [class*="st-key-edu_nav_"] .stButton > button[kind="primary"],
+    [class*="st-key-lite_edu_nav_"] .stButton > button[kind="primary"] {
         border-left: 3px solid #111111;
         border-radius: 3px 6px 6px 3px;
         background: #e8e8e8;
         color: #000000;
         box-shadow: none;
     }
-    [class*="st-key-edu_nav_"] .stButton > button p {
+    [class*="st-key-edu_nav_"] .stButton > button p,
+    [class*="st-key-lite_edu_nav_"] .stButton > button p {
         width: 100%;
         overflow: hidden;
         text-align: left;
@@ -971,7 +982,10 @@ st.markdown(
         border-width: 1px;
     }
     .st-key-dsl_editor_clear_all button,
-    .st-key-dsl_editor_select_all button {
+    .st-key-dsl_editor_select_all button,
+    .st-key-litescript_editor_clear_all button,
+    .st-key-litescript_editor_select_all button,
+    .st-key-litescript_load_default button {
         width: auto !important;
         min-width: 5.4rem;
         min-height: 2rem;
@@ -981,7 +995,10 @@ st.markdown(
         font-size: 0.82rem !important;
     }
     .st-key-dsl_editor_clear_all button p,
-    .st-key-dsl_editor_select_all button p {
+    .st-key-dsl_editor_select_all button p,
+    .st-key-litescript_editor_clear_all button p,
+    .st-key-litescript_editor_select_all button p,
+    .st-key-litescript_load_default button p {
         white-space: nowrap !important;
     }
     code, pre {
@@ -1357,6 +1374,8 @@ def ensure_editor_state():
         st.session_state.selected_template = DEFAULT_TEMPLATE_NAME
     if "selected_editor_theme" not in st.session_state:
         st.session_state.selected_editor_theme = DEFAULT_EDITOR_THEME
+    if "selected_litescript_editor_theme" not in st.session_state:
+        st.session_state.selected_litescript_editor_theme = DEFAULT_EDITOR_THEME
     if "selected_prompt_theme" not in st.session_state:
         st.session_state.selected_prompt_theme = DEFAULT_EDITOR_THEME
     if "selected_llm_model" not in st.session_state:
@@ -1421,6 +1440,41 @@ def ensure_editor_state():
     if "active_dsl_project_id" not in st.session_state:
         projects = st.session_state.get("dsl_projects", [])
         st.session_state.active_dsl_project_id = projects[0]["id"] if projects else ""
+    if "litescript_text" not in st.session_state:
+        st.session_state.litescript_text = DEFAULT_LITESCRIPT
+    if "litescript_version" not in st.session_state:
+        st.session_state.litescript_version = 0
+    if "litescript_compiled_strategy" not in st.session_state:
+        st.session_state.litescript_compiled_strategy = None
+    existing_litescript_projects = st.session_state.get("litescript_projects")
+    if (
+        not isinstance(existing_litescript_projects, list)
+        or not existing_litescript_projects
+    ):
+        project_id = f"lite_{int(time.time() * 1000)}"
+        st.session_state.litescript_projects = [
+            {
+                "id": project_id,
+                "title": "First LiteScript",
+                "code": st.session_state.litescript_text,
+                "compiled_strategy": None,
+                "created_at": datetime.now(timezone.utc).isoformat(
+                    timespec="seconds"
+                ),
+            }
+        ]
+        st.session_state.active_litescript_project_id = project_id
+    projects = st.session_state.get("litescript_projects", [])
+    active_litescript_project_id = st.session_state.get(
+        "active_litescript_project_id", ""
+    )
+    if active_litescript_project_id not in {
+        str(project.get("id", "")) for project in projects
+        if isinstance(project, dict)
+    }:
+        st.session_state.active_litescript_project_id = (
+            projects[0]["id"] if projects else ""
+        )
     if "strategy_iteration_memory" not in st.session_state:
         st.session_state.strategy_iteration_memory = []
     if "nl_chats" not in st.session_state:
@@ -1465,6 +1519,10 @@ def ensure_editor_state():
         st.session_state.education_completed_ids = []
     if "education_chapter_id" not in st.session_state:
         st.session_state.education_chapter_id = "welcome_trader"
+    if "litescript_education_completed_ids" not in st.session_state:
+        st.session_state.litescript_education_completed_ids = []
+    if "litescript_education_chapter_id" not in st.session_state:
+        st.session_state.litescript_education_chapter_id = "home"
 
 
 def load_template_into_state(template_name: str):
@@ -1554,6 +1612,78 @@ def clear_dsl_copilot_state():
     project = _active_dsl_project()
     if project is not None:
         project["copilot_messages"] = []
+
+
+def _litescript_projects() -> list[dict]:
+    projects = st.session_state.get("litescript_projects", [])
+    return projects if isinstance(projects, list) else []
+
+
+def _active_litescript_project() -> dict | None:
+    active_id = st.session_state.get("active_litescript_project_id", "")
+    return next(
+        (
+            project
+            for project in _litescript_projects()
+            if project.get("id") == active_id
+        ),
+        None,
+    )
+
+
+def _save_active_litescript_project() -> None:
+    project = _active_litescript_project()
+    if project is None:
+        return
+    project["code"] = str(st.session_state.get("litescript_text", ""))
+    project["compiled_strategy"] = copy.deepcopy(
+        st.session_state.get("litescript_compiled_strategy")
+    )
+
+
+def replace_litescript_editor_text(text: str) -> None:
+    st.session_state.litescript_text = str(text).strip()
+    st.session_state.litescript_version += 1
+    st.session_state.litescript_compiled_strategy = None
+    _save_active_litescript_project()
+
+
+def create_litescript_project() -> None:
+    _save_active_litescript_project()
+    project_id = f"lite_{int(time.time() * 1000)}"
+    project_number = len(_litescript_projects()) + 1
+    project = {
+        "id": project_id,
+        "title": f"LiteScript {project_number}",
+        "code": DEFAULT_LITESCRIPT,
+        "compiled_strategy": None,
+        "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+    }
+    st.session_state.litescript_projects.append(project)
+    st.session_state.active_litescript_project_id = project_id
+    st.session_state.litescript_text = project["code"]
+    st.session_state.litescript_compiled_strategy = None
+    st.session_state.litescript_version += 1
+
+
+def select_litescript_project(project_id: str) -> None:
+    _save_active_litescript_project()
+    project = next(
+        (
+            item
+            for item in _litescript_projects()
+            if item.get("id") == project_id
+        ),
+        None,
+    )
+    if project is None:
+        return
+    st.session_state.active_litescript_project_id = project_id
+    st.session_state.litescript_text = str(project.get("code", ""))
+    st.session_state.litescript_compiled_strategy = copy.deepcopy(
+        project.get("compiled_strategy")
+    )
+    st.session_state.litescript_version += 1
 
 
 def _strategy_memory_items() -> list[dict]:
@@ -4105,6 +4235,196 @@ def render_strategy_editor() -> str:
             height=0,
         )
     return editor_value
+
+
+def render_litescript_editor() -> str:
+    """Render the concise source editor without replacing the JSON editor."""
+
+    editor_version = st.session_state.litescript_version
+    ace_widget_key = f"litescript_editor_{editor_version}"
+    fallback_widget_key = f"litescript_fallback_{editor_version}"
+    active_project = _active_litescript_project()
+
+    st.markdown("<div class='pq-section-title'>LiteScript</div>", unsafe_allow_html=True)
+    st.markdown(
+        "<div class='pq-section-subtitle'>Write readable rules. PocketQuant translates them into the established deterministic Quant Script before backtesting.</div>",
+        unsafe_allow_html=True,
+    )
+    st.subheader(
+        str(active_project.get("title", "LiteScript"))
+        if active_project else "LiteScript"
+    )
+
+    clear_col, select_col, example_col, settings_col = st.columns(
+        [0.15, 0.15, 0.28, 0.42]
+    )
+    with clear_col:
+        if st.button(
+            "Clear All",
+            key="litescript_editor_clear_all",
+            width="content",
+            disabled=not bool(st.session_state.litescript_text),
+        ):
+            replace_litescript_editor_text("")
+            st.rerun()
+    with select_col:
+        select_all_requested = st.button(
+            "Select All",
+            key="litescript_editor_select_all",
+            width="content",
+            disabled=not bool(st.session_state.litescript_text),
+        )
+    with example_col:
+        if st.button(
+            "Load first example",
+            key="litescript_load_default",
+            width="content",
+        ):
+            replace_litescript_editor_text(DEFAULT_LITESCRIPT)
+            st.rerun()
+    with settings_col:
+        with st.popover("Editor settings"):
+            st.selectbox(
+                "Theme",
+                options=list(EDITOR_THEMES.keys()),
+                key="selected_litescript_editor_theme",
+            )
+
+    selected_theme = st.session_state.selected_litescript_editor_theme
+    theme_config = EDITOR_THEMES[selected_theme]
+    ace_editor = get_ace_editor()
+    if ace_editor is not None:
+        editor_value = ace_editor(
+            value=st.session_state.litescript_text,
+            language="python",
+            theme=theme_config["ace"],
+            key=ace_widget_key,
+            keybinding="vscode",
+            font_size=14,
+            tab_size=4,
+            show_gutter=True,
+            show_print_margin=False,
+            wrap=True,
+            auto_update=True,
+            min_lines=28,
+            height=520,
+        )
+        if editor_value is not None:
+            if editor_value != st.session_state.litescript_text:
+                st.session_state.litescript_compiled_strategy = None
+            st.session_state.litescript_text = editor_value
+        if select_all_requested:
+            components.html(
+                """
+                <script>
+                function selectLiteScriptContents() {
+                  const parentDoc = window.parent.document;
+                  const documents = [parentDoc];
+                  parentDoc.querySelectorAll("iframe").forEach((frame) => {
+                    try { if (frame.contentDocument) documents.push(frame.contentDocument); } catch (_) {}
+                  });
+                  const editors = documents.flatMap((doc) => Array.from(doc.querySelectorAll(".ace_editor")));
+                  const aceNode = editors[editors.length - 1];
+                  if (aceNode && aceNode.env && aceNode.env.editor) {
+                    aceNode.env.editor.focus();
+                    aceNode.env.editor.selectAll();
+                    return true;
+                  }
+                  return false;
+                }
+                let attempts = 0;
+                const timer = setInterval(() => {
+                  attempts += 1;
+                  if (selectLiteScriptContents() || attempts >= 20) clearInterval(timer);
+                }, 50);
+                </script>
+                """,
+                height=0,
+            )
+    else:
+        editor_value = st.text_area(
+            "LiteScript source",
+            value=st.session_state.litescript_text,
+            height=520,
+            key=fallback_widget_key,
+            label_visibility="collapsed",
+        )
+        if editor_value != st.session_state.litescript_text:
+            st.session_state.litescript_compiled_strategy = None
+        st.session_state.litescript_text = editor_value
+        if select_all_requested:
+            components.html(
+                """
+                <script>
+                const textareas = window.parent.document.querySelectorAll('[data-testid="stTextArea"] textarea');
+                const textarea = textareas[textareas.length - 1];
+                if (textarea) { textarea.focus(); textarea.select(); }
+                </script>
+                """,
+                height=0,
+            )
+
+    _save_active_litescript_project()
+    return st.session_state.litescript_text
+
+
+def render_litescript_compiler_panel(source: str) -> None:
+    """Expose translation and learning help without executing market data."""
+
+    with st.container(border=True):
+        st.subheader("Readable in. Deterministic out.")
+        st.caption(
+            "Compile preview checks the language and shows the exact Quant Script. "
+            "It does not fetch data or consume an AI prompt."
+        )
+        if st.button(
+            "Compile preview",
+            key="litescript_compile_preview",
+            type="secondary",
+            use_container_width=True,
+        ):
+            try:
+                compiled = compile_litescript(source, validate=True)
+            except QuantScriptError as exc:
+                st.session_state.litescript_compiled_strategy = None
+                st.error(str(exc))
+            except Exception as exc:
+                st.session_state.litescript_compiled_strategy = None
+                st.error(f"Existing DSL validation failed: {exc}")
+            else:
+                st.session_state.litescript_compiled_strategy = compiled
+                _save_active_litescript_project()
+                st.success("Valid LiteScript. Translation is ready for the existing engine.")
+
+        compiled = st.session_state.get("litescript_compiled_strategy")
+        if isinstance(compiled, dict):
+            with st.expander("Exact compiled Quant Script", expanded=False):
+                st.code(pretty_json(compiled), language="json")
+
+        st.divider()
+        st.markdown("**Need one syntax answer?**")
+        st.caption(
+            "The Academy starts with a one-minute script and contains the complete "
+            "language, advanced-feature, runtime, and portfolio reference."
+        )
+        if st.button(
+            "Open LiteScript Academy",
+            key="litescript_open_academy",
+            use_container_width=True,
+        ):
+            st.session_state.pending_workspace_mode = "LiteScript Academy"
+            st.session_state.litescript_education_scroll_to_top = True
+            st.rerun()
+
+        st.divider()
+        st.markdown("**Core pattern**")
+        st.code(
+            "row = rsi(btcusd, 1h)\n"
+            "condition = row < 30\n"
+            "entry = condition\n"
+            "stop_loss = 4%",
+            language="python",
+        )
 
 
 def render_dsl_copilot(current_code: str):
@@ -6825,11 +7145,173 @@ def render_education_workspace():
             disabled=chapter_index == len(chapter_ids) - 1,
             use_container_width=True,
         ):
-            st.session_state.pending_education_chapter_id = chapter_ids[chapter_index + 1]
+            st.session_state.pending_education_chapter_id = chapter_ids[
+                chapter_index + 1
+            ]
             st.session_state.education_scroll_to_top = True
             st.rerun()
 
 
+def _litescript_education_completed_ids() -> set[str]:
+    return set(st.session_state.get("litescript_education_completed_ids", []))
+
+
+def render_litescript_academy() -> None:
+    """Render the independent W3-style LiteScript course and reference."""
+
+    should_scroll_to_top = bool(
+        st.session_state.pop("litescript_education_scroll_to_top", False)
+    )
+    st.markdown(
+        '<div id="pq-litescript-academy-top"></div>',
+        unsafe_allow_html=True,
+    )
+    if should_scroll_to_top:
+        components.html(
+            """
+            <script>
+            const target = window.parent.document.getElementById("pq-litescript-academy-top");
+            if (target) target.scrollIntoView({behavior: "instant", block: "start"});
+            </script>
+            """,
+            height=0,
+        )
+
+    chapter_ids = [chapter["id"] for chapter in LITESCRIPT_CHAPTERS]
+    selected_id = st.session_state.get(
+        "litescript_education_chapter_id", chapter_ids[0]
+    )
+    if selected_id not in chapter_ids:
+        selected_id = chapter_ids[0]
+        st.session_state.litescript_education_chapter_id = selected_id
+    chapter_index = chapter_ids.index(selected_id)
+    chapter = LITESCRIPT_CHAPTERS[chapter_index]
+    completed = _litescript_education_completed_ids()
+
+    st.markdown(
+        "<div class='pq-section-title'>LiteScript Academy</div>",
+        unsafe_allow_html=True,
+    )
+    st.markdown(
+        "<div class='pq-section-subtitle'>Learn from the first variable to advanced adaptive portfolios—one short page at a time.</div>",
+        unsafe_allow_html=True,
+    )
+    st.caption(
+        "Language documentation and educational simulations only. Examples are not "
+        "recommendations and do not imply future behavior."
+    )
+
+    reference_query = str(
+        st.session_state.get("litescript_reference_query", "")
+    ).strip()
+    if reference_query:
+        query_tokens = reference_query.casefold().split()
+        matches = [
+            entry for entry in LITESCRIPT_REFERENCE_ENTRIES
+            if all(
+                token in " ".join(str(value) for value in entry.values()).casefold()
+                for token in query_tokens
+            )
+        ]
+        with st.container(border=True):
+            st.subheader("LiteScript reference")
+            if matches:
+                options = {
+                    f"{entry['name']} — {entry['kind']}": entry
+                    for entry in matches
+                }
+                selected_label = st.selectbox(
+                    "Matching language and engine functions",
+                    list(options),
+                    key="litescript_reference_match",
+                )
+                selected = options[selected_label]
+                st.caption(str(selected["kind"]).upper())
+                st.markdown(f"### `{selected['name']}`")
+                st.code(str(selected["signature"]), language="python")
+                st.write(selected["description"])
+                st.markdown(str(selected["usage"]))
+            else:
+                st.info(
+                    "No LiteScript statement, indicator, advanced feature, runtime "
+                    "field, or portfolio function matches this search."
+                )
+
+    with st.container(border=True):
+        st.caption(
+            f"LITESCRIPT · {chapter['section'].upper()} · "
+            f"LESSON {chapter_index + 1} OF {len(LITESCRIPT_CHAPTERS)} · "
+            f"{chapter['minutes']} MIN"
+        )
+        st.header(chapter["title"])
+        st.markdown(chapter["lesson"])
+        if chapter.get("example"):
+            st.markdown("### Example")
+            st.code(chapter["example"], language="python")
+            try_col, inspect_col = st.columns(2)
+            with try_col:
+                if st.button(
+                    "Try it in LiteScript",
+                    key=f"litescript_try_{chapter['id']}",
+                    type="primary",
+                    use_container_width=True,
+                ):
+                    replace_litescript_editor_text(chapter["example"])
+                    st.session_state.pending_workspace_mode = "LiteScript"
+                    st.rerun()
+            with inspect_col:
+                with st.popover("What will happen?"):
+                    st.write(
+                        "The example is copied into the LiteScript editor. Compile preview "
+                        "shows its exact translation; Run Backtest then uses the unchanged "
+                        "market-data and simulation pipeline."
+                    )
+        if chapter.get("takeaway"):
+            st.info(f"Remember: {chapter['takeaway']}")
+
+    chapter_is_complete = chapter["id"] in completed
+    complete_col, progress_col = st.columns([0.42, 0.58], vertical_alignment="center")
+    with complete_col:
+        if st.button(
+            "Completed" if chapter_is_complete else "Mark lesson as read",
+            key=f"litescript_complete_{chapter['id']}",
+            disabled=chapter_is_complete,
+            use_container_width=True,
+        ):
+            completed.add(chapter["id"])
+            st.session_state.litescript_education_completed_ids = sorted(completed)
+            st.rerun()
+    with progress_col:
+        st.progress(
+            len(completed) / len(LITESCRIPT_CHAPTERS),
+            text=f"{len(completed)} of {len(LITESCRIPT_CHAPTERS)} lessons read",
+        )
+
+    previous_col, next_col = st.columns(2)
+    with previous_col:
+        if st.button(
+            "Previous lesson",
+            key="litescript_previous_lesson",
+            disabled=chapter_index == 0,
+            use_container_width=True,
+        ):
+            st.session_state.litescript_education_chapter_id = chapter_ids[
+                chapter_index - 1
+            ]
+            st.session_state.litescript_education_scroll_to_top = True
+            st.rerun()
+    with next_col:
+        if st.button(
+            "Next lesson",
+            key="litescript_next_lesson",
+            disabled=chapter_index == len(chapter_ids) - 1,
+            use_container_width=True,
+        ):
+            st.session_state.litescript_education_chapter_id = chapter_ids[
+                chapter_index + 1
+            ]
+            st.session_state.litescript_education_scroll_to_top = True
+            st.rerun()
 ensure_editor_state()
 _autosave_cloud_workspace()
 
@@ -7035,6 +7517,143 @@ with st.sidebar:
                 for education_chapter in EDUCATION_CHAPTERS:
                     st.session_state.pop(f"education_feedback_{education_chapter['id']}", None)
                 st.rerun()
+    elif app_mode == "LiteScript Academy":
+        st.markdown("## LiteScript Academy")
+        st.text_input(
+            "Search the complete LiteScript reference",
+            key="litescript_reference_query",
+            placeholder="cross, trendline, event count, order group...",
+        )
+        lite_completed = _litescript_education_completed_ids()
+        st.progress(
+            len(lite_completed) / len(LITESCRIPT_CHAPTERS),
+            text=(
+                f"{len(lite_completed)} of {len(LITESCRIPT_CHAPTERS)} lessons read"
+            ),
+        )
+        if st.button(
+            "Open LiteScript editor",
+            key="academy_open_litescript",
+            type="primary",
+            use_container_width=True,
+        ):
+            st.session_state.pending_workspace_mode = "LiteScript"
+            st.rerun()
+
+        chapter_number_lookup = {
+            chapter["id"]: index
+            for index, chapter in enumerate(LITESCRIPT_CHAPTERS, start=1)
+        }
+        active_chapter_id = st.session_state.get(
+            "litescript_education_chapter_id", "home"
+        )
+        section_names = list(
+            dict.fromkeys(chapter["section"] for chapter in LITESCRIPT_CHAPTERS)
+        )
+        for section_name in section_names:
+            section_chapters = [
+                chapter for chapter in LITESCRIPT_CHAPTERS
+                if chapter["section"] == section_name
+            ]
+            section_complete = sum(
+                chapter["id"] in lite_completed for chapter in section_chapters
+            )
+            section_has_active = any(
+                chapter["id"] == active_chapter_id
+                for chapter in section_chapters
+            )
+            with st.expander(
+                f"{section_name} · {section_complete}/{len(section_chapters)}",
+                expanded=section_has_active or section_name == "Start here",
+            ):
+                for lite_chapter in section_chapters:
+                    chapter_id = lite_chapter["id"]
+                    is_complete = chapter_id in lite_completed
+                    is_active = chapter_id == active_chapter_id
+                    status_mark = (
+                        "✓" if is_complete
+                        else f"{chapter_number_lookup[chapter_id]:02d}"
+                    )
+                    if st.button(
+                        f"{status_mark}  {lite_chapter['title']}",
+                        key=f"lite_edu_nav_{chapter_id}",
+                        type="primary" if is_active else "secondary",
+                        use_container_width=True,
+                    ):
+                        st.session_state.litescript_education_chapter_id = chapter_id
+                        st.session_state.litescript_education_scroll_to_top = True
+                        st.rerun()
+
+        st.divider()
+        total_minutes = sum(
+            chapter["minutes"] for chapter in LITESCRIPT_CHAPTERS
+        )
+        st.caption(
+            f"{len(LITESCRIPT_CHAPTERS)} lessons · about {total_minutes} minutes · "
+            f"{len(LITESCRIPT_REFERENCE_ENTRIES)} reference entries"
+        )
+        with st.expander("Academy controls", expanded=False):
+            if st.button(
+                "Reset LiteScript progress",
+                key="litescript_reset_progress",
+                use_container_width=True,
+            ):
+                st.session_state.litescript_education_completed_ids = []
+                st.rerun()
+    elif app_mode == "LiteScript":
+        st.markdown("## LiteScript Projects")
+        if st.button(
+            "New Project",
+            key="litescript_new_project",
+            use_container_width=True,
+        ):
+            create_litescript_project()
+            st.rerun()
+
+        for project in _litescript_projects():
+            project_id = str(project.get("id", ""))
+            project_title = str(project.get("title") or "Untitled LiteScript")
+            is_active = project_id == st.session_state.get(
+                "active_litescript_project_id"
+            )
+            if st.button(
+                project_title,
+                key=f"litescript_project_{project_id}",
+                type="primary" if is_active else "secondary",
+                use_container_width=True,
+            ):
+                select_litescript_project(project_id)
+                st.rerun()
+
+        active_project = _active_litescript_project()
+        if active_project is not None:
+            with st.expander("Project settings", expanded=False):
+                project_title_input = st.text_input(
+                    "Project name",
+                    value=str(
+                        active_project.get("title", "Untitled LiteScript")
+                    ),
+                    key=f"litescript_project_name_{active_project['id']}",
+                )
+                if (
+                    project_title_input.strip()
+                    and project_title_input.strip() != active_project.get("title")
+                ):
+                    active_project["title"] = project_title_input.strip()
+                if len(_litescript_projects()) > 1 and st.button(
+                    "Delete project",
+                    key=f"litescript_delete_project_{active_project['id']}",
+                    use_container_width=True,
+                ):
+                    deleted_id = active_project["id"]
+                    st.session_state.litescript_projects = [
+                        project for project in _litescript_projects()
+                        if project.get("id") != deleted_id
+                    ]
+                    select_litescript_project(
+                        st.session_state.litescript_projects[0]["id"]
+                    )
+                    st.rerun()
     elif app_mode == "DSL Coding":
         st.markdown("## Quant Script Projects")
         if st.button("New Project", key="dsl_new_project", use_container_width=True):
@@ -7102,6 +7721,9 @@ with st.sidebar:
     if app_mode == "DSL Coding":
         user_prompt = DEFAULT_PROMPT
         strategy_json_text = st.session_state.strategy_json_text
+    elif app_mode == "LiteScript":
+        user_prompt = ""
+        strategy_json_text = st.session_state.litescript_text
     elif app_mode == "Natural Language":
         strategy_json_text = ""
         st.subheader("Chats")
@@ -7170,12 +7792,40 @@ if app_mode == "DSL Coding":
         )
     with copilot_col:
         render_dsl_copilot(st.session_state.strategy_json_text)
+elif app_mode == "LiteScript":
+    editor_col, compiler_col = st.columns([1.75, 1.0], gap="large")
+    with editor_col:
+        strategy_json_text = render_litescript_editor()
+        test_window_start, test_window_end = tuple(
+            st.session_state.test_window_percent
+        )
+        split_label = (
+            f"Adaptive calibration · {int(st.session_state.calibration_percent)}% · "
+            f"Test {int(test_window_start)}%–{int(test_window_end)}%"
+            if st.session_state.calibration_enabled
+            else (
+                f"Calibration off · Test {int(test_window_start)}%–"
+                f"{int(test_window_end)}%"
+            )
+        )
+        with st.expander(split_label, expanded=False):
+            render_evaluation_controls("litescript")
+        run_button = st.button(
+            "Run Backtest",
+            type="primary",
+            use_container_width=True,
+            key="litescript_run_backtest",
+        )
+    with compiler_col:
+        render_litescript_compiler_panel(st.session_state.litescript_text)
 elif app_mode == "Natural Language":
     nl_inline_status = render_natural_language_chat_workspace()
 elif app_mode == "Research":
     render_research_workspace()
 elif app_mode == "Education":
     render_education_workspace()
+elif app_mode == "LiteScript Academy":
+    render_litescript_academy()
 
 
 action = None
@@ -7273,6 +7923,25 @@ if action is not None:
                 "strategy_payload": strategy_payload,
                 "generated_strategy_json": strategy_payload,
                 "raw_response_text": serialize_payload_for_display(strategy_payload),
+            }
+        elif effective_input_mode == "LiteScript":
+            status.write(
+                "Translating LiteScript into the established Quant Script."
+            )
+            strategy_payload = compile_litescript(
+                strategy_json_text,
+                validate=True,
+            )
+            st.session_state.litescript_compiled_strategy = copy.deepcopy(
+                strategy_payload
+            )
+            _save_active_litescript_project()
+            generated_strategy = {
+                "strategy_payload": strategy_payload,
+                "generated_strategy_json": strategy_payload,
+                "raw_response_text": serialize_payload_for_display(
+                    strategy_payload
+                ),
             }
         elif effective_input_mode == "Strategy JSON":
             status.write("Parsing strategy JSON.")
@@ -7404,7 +8073,13 @@ if action is not None:
         if action != "restore":
             remember_strategy_iteration(
                 action=action,
-                base_prompt=st.session_state.user_prompt_text if effective_input_mode == "Natural Language" else "Strategy JSON",
+                base_prompt=(
+                    st.session_state.user_prompt_text
+                    if effective_input_mode == "Natural Language"
+                    else "LiteScript"
+                    if effective_input_mode == "LiteScript"
+                    else "Strategy JSON"
+                ),
                 improvement_request=st.session_state.retry_feedback_text if action == "retry" else "",
                 strategy_payload=backtest_result["strategy"],
                 metrics=backtest_result["metrics"],
@@ -7472,6 +8147,14 @@ if action is not None:
             _autosave_cloud_workspace()
             st.rerun()
         st.error(str(exc))
+    except QuantScriptError as exc:
+        status.update(label="LiteScript could not compile.", state="error")
+        st.error(
+            "**LiteScript error**\n\n"
+            f"{exc}\n\n"
+            "No market data was fetched and no backtest was run. Fix the named "
+            "line, then use Compile preview or Run Backtest again."
+        )
     except json.JSONDecodeError as exc:
         status.update(label="Backtest failed.", state="error")
         failure_message = build_strategy_failure_message([f"Invalid strategy JSON: {exc}"])
@@ -7534,7 +8217,10 @@ if action is not None:
 if st.session_state.get("last_backtest_state") is not None:
     sync_strategy_library_from_backtest_state(st.session_state.last_backtest_state)
 
-if app_mode == "DSL Coding" and st.session_state.get("last_backtest_state") is not None:
+if (
+    app_mode in {"DSL Coding", "LiteScript"}
+    and st.session_state.get("last_backtest_state") is not None
+):
     render_backtest_results(st.session_state.last_backtest_state)
 
 if app_mode == "Live Terminal":
