@@ -25,6 +25,7 @@ def test_auth_component_supports_google_email_and_streamlit_protocol():
     assert "streamlit:componentReady" in html
     assert "streamlit:setComponentValue" in html
     assert "getIdToken(true)" in html
+    assert 'setValue({ event: "signed_out" })' in html
     assert 'class="google-mark"' in html
 
 
@@ -39,3 +40,5 @@ def test_login_landing_contains_preview_and_unchanged_auth_gate():
     assert "auth_component(" in source
     assert 'key=f"firebase_auth_gate_{auth_render}"' in source
     assert "Reload sign-in controls" in source
+    assert 'auth_event == "signed_out"' in source
+    assert "Restoring your existing session" in source

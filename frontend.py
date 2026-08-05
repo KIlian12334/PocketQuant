@@ -437,6 +437,9 @@ def _current_free_prompt_usage(*, force: bool = False) -> dict:
 def _current_access_tier(*, force_billing_refresh: bool = False) -> str:
     if not ACCESS_GATE_ENABLED:
         return billing_service.ACCESS_BETA
+    previous_tier = str(
+        st.session_state.get("_access_tier", billing_service.ACCESS_NONE)
+    )
     tier = billing_service.resolve_access_tier(
         beta_access_granted=bool(st.session_state.get("beta_access_granted")),
         billing_state=_current_billing_state(force=force_billing_refresh),
@@ -444,6 +447,23 @@ def _current_access_tier(*, force_billing_refresh: bool = False) -> str:
             force=force_billing_refresh
         ),
     )
+    entitlement_read_failed = bool(
+        st.session_state.get("_billing_error")
+        or st.session_state.get("_internal_access_error")
+    )
+    verified_tiers = {
+        billing_service.ACCESS_BETA,
+        billing_service.ACCESS_SUBSCRIBER,
+        billing_service.ACCESS_PREMIUM_PLUS,
+    }
+    if (
+        entitlement_read_failed
+        and tier == billing_service.ACCESS_FREE
+        and previous_tier in verified_tiers
+    ):
+        st.session_state._access_tier_stale = True
+        return previous_tier
+    st.session_state._access_tier_stale = False
     st.session_state._access_tier = tier
     return tier
 
@@ -630,10 +650,10 @@ def _cloud_profile() -> tuple[str, dict] | None:
     return profile_id, identity
 
 
-def _load_cloud_workspace_once() -> None:
+def _load_cloud_workspace_once() -> bool:
     profile = _cloud_profile()
     if profile is None or st.session_state.get("_cloud_workspace_loaded"):
-        return
+        return True
     profile_id, _ = profile
     try:
         workspace_was_reset = cloud_persistence.consume_workspace_reset(profile_id)
@@ -649,9 +669,10 @@ def _load_cloud_workspace_once() -> None:
                 cloud_persistence.workspace_fingerprint(workspace)
             )
         st.session_state.pop("_cloud_persistence_error", None)
+        return True
     except Exception as exc:
-        st.session_state._cloud_workspace_loaded = True
         st.session_state._cloud_persistence_error = str(exc)
+        return False
 
 
 def _autosave_cloud_workspace() -> None:
@@ -678,7 +699,14 @@ def _autosave_cloud_workspace() -> None:
         st.session_state._cloud_persistence_error = str(exc)
 
 
-_load_cloud_workspace_once()
+if not _load_cloud_workspace_once():
+    st.error(
+        "Your saved workspace could not be restored yet. PocketQuant has not "
+        "opened or overwritten a default workspace."
+    )
+    if st.button("Retry workspace restore", key="retry_cloud_workspace_restore"):
+        st.rerun()
+    st.stop()
 st.markdown(
     """
     <style>
@@ -1339,8 +1367,12 @@ def load_backtester_module():
     import price_action_features
     import backtester_v5
 
-    importlib.reload(price_action_features)
-    return importlib.reload(backtester_v5)
+    # Feature registries and the engine module are shared by all sessions in a
+    # Cloud Run process. Reloading them during a request can expose another
+    # session to a partially reloaded module. Deployments are immutable, so a
+    # normal import is both sufficient and concurrency-safe.
+    _ = price_action_features
+    return backtester_v5
 
 
 @st.cache_resource

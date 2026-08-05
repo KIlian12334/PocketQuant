@@ -7,6 +7,8 @@ Original file is located at
     https://colab.research.google.com/drive/10I1ypkNB7nwjrlKx6tYkiGw3AE0oldhF
 """
 
+import threading
+
 user_prompt = (
     "go long once when rsi goes to normal coming from underbought "
     "use stop loss at 4 percent and a trailing take profit activating at 2 percent"
@@ -23,6 +25,8 @@ intervals = ['1m','5m','15m','30m','1h','4h','1d','1w','1mo']
 # Examples only. Any ticker accepted by fetch_market_data's yfinance backend can be used.
 # Canonical aliases: natural-language gold / XAUUSD must use GC=F; BTCUSD must use BTC-USD.
 assets = ['GC=F','AAPL']
+
+_YFINANCE_DOWNLOAD_LOCK = threading.RLock()
 
 operator_statements = ['>','<','==','=<','=>','!=']
 
@@ -771,7 +775,6 @@ def fetch_market_data(unique_interval_asset_combinations: list[str]) -> pd.DataF
 
     cache_dir = Path(__file__).resolve().parent / ".yfinance_cache"
     cache_dir.mkdir(parents=True, exist_ok=True)
-    yf.cache.set_cache_location(str(cache_dir))
 
     market_data_df = {}
     all_data_df = pd.DataFrame()
@@ -792,11 +795,18 @@ def fetch_market_data(unique_interval_asset_combinations: list[str]) -> pd.DataF
         }.get(interval, "max")
 
         print(f"Fetching data for {asset} with interval {interval}")
-        data = yf.download(
-            tickers=asset,
-            interval=yahoo_interval,
-            period=yahoo_period,
-        )
+        # yfinance uses a process-wide cache and a native HTTP backend. Keep
+        # those operations single-file within one multi-session Streamlit
+        # process; dataframe compilation remains independent and concurrent.
+        with _YFINANCE_DOWNLOAD_LOCK:
+            yf.cache.set_cache_location(str(cache_dir))
+            data = yf.download(
+                tickers=asset,
+                interval=yahoo_interval,
+                period=yahoo_period,
+                progress=False,
+                threads=False,
+            )
 
         if data.empty:
             print(f"No data fetched for {interval_asset}. Skipping.")

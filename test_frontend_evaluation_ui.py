@@ -213,6 +213,25 @@ class FrontendEvaluationUiTests(unittest.TestCase):
         self.assertIn("Reload sign-in controls", source)
         self.assertIn("_auth_controls_render", source)
         self.assertIn('key=f"firebase_auth_gate_{auth_render}"', source)
+        self.assertIn('auth_event == "signed_out"', source)
+        self.assertIn("Restoring your existing session", source)
+
+    def test_backtester_modules_are_not_reloaded_during_user_requests(self):
+        source = Path("frontend.py").read_text(encoding="utf-8")
+        loader = source.split("def load_backtester_module():", 1)[1].split(
+            "@st.cache_resource", 1
+        )[0]
+        self.assertNotIn("importlib.reload", loader)
+        self.assertIn("return backtester_v5", loader)
+
+    def test_verified_access_does_not_downgrade_on_a_transient_read_failure(self):
+        source = Path("frontend.py").read_text(encoding="utf-8")
+        resolver = source.split("def _current_access_tier", 1)[1].split(
+            "def _can_access_live_terminal", 1
+        )[0]
+        self.assertIn("entitlement_read_failed", resolver)
+        self.assertIn("previous_tier in verified_tiers", resolver)
+        self.assertIn("return previous_tier", resolver)
 
     def test_account_switch_clears_workspace_and_checkout_state(self):
         source = Path("frontend.py").read_text(encoding="utf-8")
@@ -229,6 +248,16 @@ class FrontendEvaluationUiTests(unittest.TestCase):
             "render_access_gate()", 1
         )[0]
         self.assertIn("_reset_session_for_account_transition()", signout_function)
+
+    def test_failed_cloud_restore_cannot_open_and_autosave_default_state(self):
+        source = Path("frontend.py").read_text(encoding="utf-8")
+        loader = source.split("def _load_cloud_workspace_once()", 1)[1].split(
+            "def _autosave_cloud_workspace", 1
+        )[0]
+        self.assertIn("return False", loader)
+        self.assertNotIn("_cloud_workspace_loaded = True\n        st.session_state._cloud_persistence_error", loader)
+        self.assertIn("if not _load_cloud_workspace_once():", source)
+        self.assertIn("Retry workspace restore", source)
 
     def test_free_checkout_uses_a_dialog_without_nested_upgrade_expanders(self):
         source = Path("frontend.py").read_text(encoding="utf-8")

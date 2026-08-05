@@ -124,14 +124,18 @@ def render_login_landing(
                 st.session_state._auth_controls_render = auth_render + 1
                 st.rerun()
 
-    st.markdown('<div id="pq-platform-preview"></div>', unsafe_allow_html=True)
-    st.markdown(PREVIEW_HTML, unsafe_allow_html=True)
-    st.markdown(
-        """<section class="pq-value-strip"><div class="pq-value"><span class="pq-value-index">01</span><strong>Describe the idea</strong><p>Start in natural language without learning syntax before the first experiment.</p></div><div class="pq-value"><span class="pq-value-index">02</span><strong>Inspect the definition</strong><p>Every generated strategy remains visible as deterministic, copyable DSL.</p></div><div class="pq-value"><span class="pq-value-index">03</span><strong>Simulate historically</strong><p>The engine compiles conditions and replays them against historical data.</p></div><div class="pq-value"><span class="pq-value-index">04</span><strong>Research before coding</strong><p>Measure historical events and outcomes separately from trade simulation.</p></div></section>""",
-        unsafe_allow_html=True,
-    )
-    st.markdown(
-        f'<footer class="pq-land-footer"><span>© 2026 PocketQuant · Historical simulation and research software</span><span class="pq-footer-links"><a href="{legal_urls["terms"]}">Nutzungsbedingungen</a><a href="{legal_urls["privacy"]}">Datenschutz</a><a href="{legal_urls["imprint"]}">Impressum</a></span></footer>',
-        unsafe_allow_html=True,
-    )
+    auth_event = str(result.get("event", "")) if isinstance(result, dict) else ""
+    if auth_event == "signed_out":
+        st.markdown('<div id="pq-platform-preview"></div>', unsafe_allow_html=True)
+        st.markdown(PREVIEW_HTML, unsafe_allow_html=True)
+        st.markdown(
+            """<section class="pq-value-strip"><div class="pq-value"><span class="pq-value-index">01</span><strong>Describe the idea</strong><p>Start in natural language without learning syntax before the first experiment.</p></div><div class="pq-value"><span class="pq-value-index">02</span><strong>Inspect the definition</strong><p>Every generated strategy remains visible as deterministic, copyable DSL.</p></div><div class="pq-value"><span class="pq-value-index">03</span><strong>Simulate historically</strong><p>The engine compiles conditions and replays them against historical data.</p></div><div class="pq-value"><span class="pq-value-index">04</span><strong>Research before coding</strong><p>Measure historical events and outcomes separately from trade simulation.</p></div></section>""",
+            unsafe_allow_html=True,
+        )
+        st.markdown(
+            f'<footer class="pq-land-footer"><span>© 2026 PocketQuant · Historical simulation and research software</span><span class="pq-footer-links"><a href="{legal_urls["terms"]}">Nutzungsbedingungen</a><a href="{legal_urls["privacy"]}">Datenschutz</a><a href="{legal_urls["imprint"]}">Impressum</a></span></footer>',
+            unsafe_allow_html=True,
+        )
+    elif auth_event != "authenticated":
+        st.caption("Restoring your existing session…")
     return result if isinstance(result, dict) else None

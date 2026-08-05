@@ -153,7 +153,11 @@
         configuredProject = project;
         await setPersistence(auth, browserLocalPersistence);
         onAuthStateChanged(auth, user => {
-          if (user) publishUser(user).catch(error => status(friendlyError(error), true));
+          if (user) {
+            publishUser(user).catch(error => status(friendlyError(error), true));
+            return;
+          }
+          setValue({ event: "signed_out" });
         });
       }
       const logoutNonce = String(args?.logoutNonce || "");
