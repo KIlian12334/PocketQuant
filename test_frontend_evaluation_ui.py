@@ -157,6 +157,17 @@ class FrontendEvaluationUiTests(unittest.TestCase):
         action_start = action_body.split("if effective_input_mode == \"Strategy JSON\":", 1)[0]
         self.assertNotIn('pending_nl_chat_message = ""', action_start)
 
+    def test_saved_results_rebuild_full_charts_without_an_ai_or_prompt_charge(self):
+        source = Path("frontend.py").read_text(encoding="utf-8")
+        self.assertIn("Restore full result and Chart Suite", source)
+        self.assertIn("def _queue_saved_backtest_restore", source)
+        self.assertIn("def _attach_restored_backtest", source)
+        self.assertIn('action = "restore"', source)
+        self.assertIn('and action != "restore"', source)
+        self.assertIn('if action == "restore":', source)
+        self.assertIn("Rebuilding the historical result and Chart Suite.", source)
+        self.assertNotIn("Run the DSL again to rebuild charts", source)
+
     def test_free_preview_starts_with_a_bounded_simulation(self):
         source = Path("frontend.py").read_text(encoding="utf-8")
         preset_block = source.split("FREE_PREVIEW_PROMPTS =", 1)[1].split(

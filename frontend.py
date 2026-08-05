@@ -1439,6 +1439,8 @@ def ensure_editor_state():
         st.session_state.active_nl_chat_id = chats[0]["id"] if chats else ""
     if "pending_nl_chat_message" not in st.session_state:
         st.session_state.pending_nl_chat_message = ""
+    if "pending_saved_backtest_restore" not in st.session_state:
+        st.session_state.pending_saved_backtest_restore = None
     if "research_chats" not in st.session_state:
         research_id = f"research_{int(time.time() * 1000)}"
         st.session_state.research_chats = [
@@ -4681,7 +4683,18 @@ def render_research_workspace() -> None:
         st.rerun()
 
 
-def render_saved_backtest_summary(summary: dict) -> None:
+def _queue_saved_backtest_restore(summary: dict) -> bool:
+    strategy = summary.get("strategy")
+    if not isinstance(strategy, dict):
+        return False
+    st.session_state.pending_saved_backtest_restore = {
+        "run_id": str(summary.get("run_id", "") or "saved"),
+        "summary": copy.deepcopy(summary),
+    }
+    return True
+
+
+def render_saved_backtest_summary(summary: dict, *, key: str) -> None:
     metrics = summary.get("metrics")
     if not isinstance(metrics, dict):
         return
@@ -4704,9 +4717,19 @@ def render_saved_backtest_summary(summary: dict) -> None:
         str(int(trades_value)) if trades_value is not None else "n/a",
     )
     st.caption(
-        "The compact result and exact DSL were restored from Google Cloud. "
-        "Run the DSL again to rebuild charts and the full candle-level audit."
+        "PocketQuant restored this compact result from Google Cloud. The exact "
+        "Quant Script can rebuild its charts and candle-level audit without another "
+        "AI request."
     )
+    if st.button(
+        "Restore full result and Chart Suite",
+        key=f"restore_saved_backtest_{key}",
+        type="primary",
+        use_container_width=True,
+    ):
+        if _queue_saved_backtest_restore(summary):
+            st.rerun()
+        st.error("This older result does not contain a restorable Quant Script.")
 
 
 def _queue_natural_language_prompt(prompt: str) -> None:
@@ -4730,6 +4753,29 @@ def _finish_natural_language_request() -> None:
     chat = _active_nl_chat()
     chat.pop("active_request", None)
     st.session_state.pending_nl_chat_message = ""
+
+
+def _finish_backtest_action(action: str) -> None:
+    if action == "restore":
+        st.session_state.pending_saved_backtest_restore = None
+    else:
+        _finish_natural_language_request()
+
+
+def _attach_restored_backtest(original_run_id: str, backtest_state: dict) -> None:
+    """Replace one compact cloud summary with its reconstructed full result."""
+
+    chat = _active_nl_chat()
+    for message in reversed(chat.get("messages", [])):
+        summary = message.get("backtest_summary")
+        if not isinstance(summary, dict):
+            continue
+        if str(summary.get("run_id", "")) != str(original_run_id):
+            continue
+        message["backtest_state"] = copy.deepcopy(backtest_state)
+        message.pop("backtest_summary", None)
+        break
+    chat["last_backtest_state"] = copy.deepcopy(backtest_state)
 
 
 def _scroll_to_chat_result(run_id: str) -> None:
@@ -5264,6 +5310,7 @@ def _render_free_tutorial_next_step(chat: dict, usage: dict) -> str:
 
 def render_natural_language_chat_workspace():
     chat = _active_nl_chat()
+    messages = chat.get("messages", [])
     inline_status = None
     requested_scroll_id = str(
         st.session_state.get("_nl_scroll_to_result_run_id", "") or ""
@@ -5276,6 +5323,26 @@ def render_natural_language_chat_workspace():
     tutorial_stage = "custom"
     if free_preview:
         tutorial_stage = _render_free_start_guide(chat, usage)
+
+    auto_restore_chats = set(st.session_state.get("_auto_restore_chats", []))
+    chat_id = str(chat.get("id", ""))
+    if (
+        chat_id not in auto_restore_chats
+        and not st.session_state.get("pending_nl_chat_message")
+        and not st.session_state.get("pending_saved_backtest_restore")
+    ):
+        latest_saved_summary = next(
+            (
+                message.get("backtest_summary")
+                for message in reversed(messages)
+                if isinstance(message.get("backtest_summary"), dict)
+            ),
+            None,
+        )
+        if isinstance(latest_saved_summary, dict):
+            auto_restore_chats.add(chat_id)
+            st.session_state._auto_restore_chats = sorted(auto_restore_chats)
+            _queue_saved_backtest_restore(latest_saved_summary)
 
     if not free_preview:
         with st.container(key="nl_chat_model_bar"):
@@ -5319,7 +5386,6 @@ def render_natural_language_chat_workspace():
         key=f"nl_chat_history_{chat['id']}",
         border=False,
     ):
-        messages = chat.get("messages", [])
         if not messages and (not free_preview or tutorial_stage == "custom"):
             with st.chat_message("assistant", avatar=ai_chat_avatar()):
                 st.markdown(
@@ -5329,7 +5395,7 @@ def render_natural_language_chat_workspace():
                 )
 
         has_message_backtests = False
-        for message in messages:
+        for message_index, message in enumerate(messages):
             role = "assistant" if message.get("role") == "assistant" else "user"
             avatar = ai_chat_avatar() if role == "assistant" else user_chat_avatar()
             message_backtest_state = message.get("backtest_state")
@@ -5362,20 +5428,29 @@ def render_natural_language_chat_workspace():
                     has_message_backtests = True
                     render_backtest_results(message_backtest_state, chat_mode=True)
                 elif isinstance(saved_backtest_summary, dict):
-                    render_saved_backtest_summary(saved_backtest_summary)
+                    render_saved_backtest_summary(
+                        saved_backtest_summary,
+                        key=f"{chat_id}_{message_index}",
+                    )
 
-        if st.session_state.get("pending_nl_chat_message"):
+        restoring_saved_result = bool(
+            st.session_state.get("pending_saved_backtest_restore")
+        )
+        if st.session_state.get("pending_nl_chat_message") or restoring_saved_result:
             with st.chat_message("assistant", avatar=ai_chat_avatar()):
                 st.markdown(
-                    """
+                    f"""
                     <div class="pq-chat-working">
                       <span class="pq-chat-working-pulse"></span>
-                      <div><strong>PocketQuant is building your backtest</strong><span>Reading the idea, preparing historical prices and running the fixed rules.</span></div>
+                      <div><strong>{'PocketQuant is restoring the full result' if restoring_saved_result else 'PocketQuant is building your backtest'}</strong><span>{'Loading the saved Quant Script, rebuilding historical candles and restoring the Chart Suite.' if restoring_saved_result else 'Reading the idea, preparing historical prices and running the fixed rules.'}</span></div>
                     </div>
                     """,
                     unsafe_allow_html=True,
                 )
-                inline_status = st.status("Reading your idea…", expanded=True)
+                inline_status = st.status(
+                    "Restoring charts…" if restoring_saved_result else "Reading your idea…",
+                    expanded=True,
+                )
 
         chat_backtest_state = chat.get("last_backtest_state")
         if chat_backtest_state is not None and not has_message_backtests:
@@ -7108,6 +7183,8 @@ if run_button:
     action = "run"
 elif st.session_state.get("pending_result_review_retry"):
     action = "retry"
+elif st.session_state.get("pending_saved_backtest_restore"):
+    action = "restore"
 elif st.session_state.get("pending_nl_chat_message"):
     action = "run"
 elif retry_button:
@@ -7115,9 +7192,12 @@ elif retry_button:
 
 
 if action is not None:
-    effective_input_mode = input_mode if action == "run" else "Natural Language"
+    effective_input_mode = (
+        input_mode if action == "run" else "Natural Language"
+    )
     free_request = (
         effective_input_mode == "Natural Language"
+        and action != "restore"
         and _current_access_tier() == billing_service.ACCESS_FREE
     )
     if free_request:
@@ -7133,7 +7213,7 @@ if action is not None:
                 "Free prompts are temporarily unavailable. Your idea was not sent; "
                 "please try again shortly.",
             )
-            _finish_natural_language_request()
+            _finish_backtest_action(action)
             _autosave_cloud_workspace()
             st.rerun()
         st.session_state._free_prompt_usage = claimed_usage
@@ -7146,7 +7226,7 @@ if action is not None:
                 "Your five free prompts are complete. Your chats and results remain "
                 "saved, and you can continue by unlocking the full workspace below.",
             )
-            _finish_natural_language_request()
+            _finish_backtest_action(action)
             _autosave_cloud_workspace()
             st.rerun()
 
@@ -7164,10 +7244,37 @@ if action is not None:
     try:
         was_result_review_retry = bool(st.session_state.get("pending_result_review_retry"))
         st.session_state.pending_result_review_retry = False
-        status.write("Reading your idea." if free_request else "Loading backtester module.")
+        restore_request = (
+            st.session_state.get("pending_saved_backtest_restore")
+            if action == "restore"
+            else None
+        )
+        status.write(
+            "Loading the saved Quant Script."
+            if action == "restore"
+            else "Reading your idea."
+            if free_request
+            else "Loading backtester module."
+        )
         backtester = load_backtester_module()
 
-        if effective_input_mode == "Strategy JSON":
+        if action == "restore":
+            restore_summary = (
+                restore_request.get("summary")
+                if isinstance(restore_request, dict)
+                else None
+            )
+            if not isinstance(restore_summary, dict) or not isinstance(
+                restore_summary.get("strategy"), dict
+            ):
+                raise RuntimeError("The saved result does not contain a restorable Quant Script.")
+            strategy_payload = copy.deepcopy(restore_summary["strategy"])
+            generated_strategy = {
+                "strategy_payload": strategy_payload,
+                "generated_strategy_json": strategy_payload,
+                "raw_response_text": serialize_payload_for_display(strategy_payload),
+            }
+        elif effective_input_mode == "Strategy JSON":
             status.write("Parsing strategy JSON.")
             strategy_payload = json.loads(strategy_json_text)
             generated_strategy = {
@@ -7240,18 +7347,37 @@ if action is not None:
             raise RuntimeError("Strategy generation did not return a result.")
 
         strategy_payload = generated_strategy["generated_strategy_json"]
-        evaluation_config = (
-            normalize_evaluation_config()
-            if free_request
-            else current_evaluation_config()
-        )
+        if action == "restore":
+            saved_evaluation = restore_summary.get("evaluation", {})
+            evaluation_config = normalize_evaluation_config(
+                calibration_enabled=bool(
+                    saved_evaluation.get("calibration_enabled", True)
+                ),
+                calibration_percent=int(
+                    saved_evaluation.get(
+                        "calibration_percent", DEFAULT_CALIBRATION_PERCENT
+                    )
+                ),
+                test_window=(
+                    int(saved_evaluation.get("test_start_percent", 1)),
+                    int(saved_evaluation.get("test_end_percent", 100)),
+                ),
+            )
+        else:
+            evaluation_config = (
+                normalize_evaluation_config()
+                if free_request
+                else current_evaluation_config()
+            )
         calibration_text = (
             f"first {evaluation_config['calibration_percent']}% calibration"
             if evaluation_config["calibration_enabled"]
             else "calibration disabled"
         )
         status.write(
-            "Testing the rules on historical prices."
+            "Rebuilding the historical result and Chart Suite."
+            if action == "restore"
+            else "Testing the rules on historical prices."
             if free_request
             else (
                 "Fetching and compiling full history, then simulating the selected "
@@ -7275,15 +7401,21 @@ if action is not None:
         if free_request:
             _complete_free_preview_tutorial_step()
 
-        remember_strategy_iteration(
-            action=action,
-            base_prompt=st.session_state.user_prompt_text if effective_input_mode == "Natural Language" else "Strategy JSON",
-            improvement_request=st.session_state.retry_feedback_text if action == "retry" else "",
-            strategy_payload=backtest_result["strategy"],
-            metrics=backtest_result["metrics"],
+        if action != "restore":
+            remember_strategy_iteration(
+                action=action,
+                base_prompt=st.session_state.user_prompt_text if effective_input_mode == "Natural Language" else "Strategy JSON",
+                improvement_request=st.session_state.retry_feedback_text if action == "retry" else "",
+                strategy_payload=backtest_result["strategy"],
+                metrics=backtest_result["metrics"],
+            )
+        restored_run_id = (
+            str(restore_request.get("run_id", "saved"))
+            if isinstance(restore_request, dict)
+            else ""
         )
         persist_backtest_state(
-            run_id=int(time.time() * 1000),
+            run_id=restored_run_id or int(time.time() * 1000),
             input_mode=effective_input_mode,
             **backtest_result,
         )
@@ -7311,17 +7443,20 @@ if action is not None:
                 f"{int(result_metrics['total_trades'])})."
             )
             backtest_state_copy = copy.deepcopy(st.session_state.last_backtest_state)
-            append_nl_chat_message(
-                "assistant",
-                assistant_text,
-                strategy_payload=backtest_result["strategy"],
-                backtest_state=backtest_state_copy,
-            )
-            _active_nl_chat()["last_backtest_state"] = backtest_state_copy
+            if action == "restore":
+                _attach_restored_backtest(restored_run_id, backtest_state_copy)
+            else:
+                append_nl_chat_message(
+                    "assistant",
+                    assistant_text,
+                    strategy_payload=backtest_result["strategy"],
+                    backtest_state=backtest_state_copy,
+                )
+                _active_nl_chat()["last_backtest_state"] = backtest_state_copy
             st.session_state._nl_scroll_to_result_run_id = str(
                 backtest_state_copy.get("run_id", "")
             )
-            _finish_natural_language_request()
+            _finish_backtest_action(action)
             _autosave_cloud_workspace()
         sync_strategy_library_from_backtest_state(st.session_state.last_backtest_state)
         if effective_input_mode == "Natural Language":
@@ -7333,7 +7468,7 @@ if action is not None:
             if free_request:
                 _restore_free_preview_tutorial_step()
             append_nl_chat_message("assistant", str(exc))
-            _finish_natural_language_request()
+            _finish_backtest_action(action)
             _autosave_cloud_workspace()
             st.rerun()
         st.error(str(exc))
@@ -7344,7 +7479,7 @@ if action is not None:
             if free_request:
                 _restore_free_preview_tutorial_step()
             append_nl_chat_message("assistant", failure_message)
-            _finish_natural_language_request()
+            _finish_backtest_action(action)
             _autosave_cloud_workspace()
             st.rerun()
         st.error(failure_message)
@@ -7362,7 +7497,7 @@ if action is not None:
             if free_request:
                 _restore_free_preview_tutorial_step()
             append_nl_chat_message("assistant", failure_message)
-            _finish_natural_language_request()
+            _finish_backtest_action(action)
             _autosave_cloud_workspace()
             st.rerun()
         st.error(failure_message)
@@ -7383,7 +7518,7 @@ if action is not None:
                 failure_message,
                 strategy_payload=invalid_strategy,
             )
-            _finish_natural_language_request()
+            _finish_backtest_action(action)
             _autosave_cloud_workspace()
             st.rerun()
 
