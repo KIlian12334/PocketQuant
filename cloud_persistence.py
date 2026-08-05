@@ -144,6 +144,9 @@ def compact_nl_chat(chat: dict, order_index: int = 0) -> dict:
         compact_chat["preview_tutorial"] = _json_safe(
             copy.deepcopy(preview_tutorial)
         )
+    active_request = chat.get("active_request")
+    if isinstance(active_request, dict):
+        compact_chat["active_request"] = _json_safe(copy.deepcopy(active_request))
     return compact_chat
 
 

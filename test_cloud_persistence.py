@@ -24,6 +24,10 @@ def test_compact_workspace_keeps_reconstructable_state_without_large_frames():
                     "strategy": "rsi",
                     "stage": "first_complete",
                 },
+                "active_request": {
+                    "prompt": "Test RSI recovery",
+                    "started_at": "2026-08-05T12:00:00+00:00",
+                },
                 "messages": [
                     {
                         "role": "assistant",
@@ -76,6 +80,7 @@ def test_compact_workspace_keeps_reconstructable_state_without_large_frames():
         "strategy": "rsi",
         "stage": "first_complete",
     }
+    assert workspace["nl_chats"][0]["active_request"]["prompt"] == "Test RSI recovery"
     research_result = workspace["research_chats"][0]["messages"][0]["research_result"]
     assert research_result["studies"] == []
     assert workspace["dsl_projects"][0]["code"] == '{"strategy_id":"trend"}'

@@ -145,6 +145,33 @@ class FrontendEvaluationUiTests(unittest.TestCase):
         )
         self.assertNotIn('st.markdown("## PocketQuant Beta")', source)
 
+    def test_chat_progress_result_focus_and_failure_recovery_are_explicit(self):
+        source = Path("frontend.py").read_text(encoding="utf-8")
+        self.assertIn("PocketQuant is building your backtest", source)
+        self.assertIn("def _scroll_to_chat_result(run_id: str)", source)
+        self.assertIn('block: "start"', source)
+        self.assertIn("_nl_scroll_to_result_run_id", source)
+        self.assertIn("def _finish_natural_language_request()", source)
+        self.assertIn("This test was interrupted before PocketQuant could produce a result", source)
+        action_body = source.split("if action is not None:", 1)[1]
+        action_start = action_body.split("if effective_input_mode == \"Strategy JSON\":", 1)[0]
+        self.assertNotIn('pending_nl_chat_message = ""', action_start)
+
+    def test_free_preview_starts_with_a_bounded_simulation(self):
+        source = Path("frontend.py").read_text(encoding="utf-8")
+        preset_block = source.split("FREE_PREVIEW_PROMPTS =", 1)[1].split(
+            "FREE_PREVIEW_TUTORIAL_STAGES", 1
+        )[0]
+        self.assertEqual(preset_block.count("15% maximum strategy drawdown"), 4)
+        self.assertEqual(preset_block.count("stop loss"), 4)
+        self.assertNotIn("Do not add risk-management rules yet", preset_block)
+
+    def test_landing_has_a_native_login_recovery_control(self):
+        source = Path("landing_page.py").read_text(encoding="utf-8")
+        self.assertIn("Reload sign-in controls", source)
+        self.assertIn("_auth_controls_render", source)
+        self.assertIn('key=f"firebase_auth_gate_{auth_render}"', source)
+
     def test_account_switch_clears_workspace_and_checkout_state(self):
         source = Path("frontend.py").read_text(encoding="utf-8")
         self.assertIn("def _reset_session_for_account_transition()", source)

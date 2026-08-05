@@ -33,6 +33,7 @@ LANDING_CSS = r"""
 .st-key-pq_landing_auth_card{max-width:450px;margin-left:auto;padding:1.45rem 1.5rem 1.25rem;border:1px solid rgba(16,17,20,.11);border-radius:22px;background:rgba(255,255,255,.86);box-shadow:0 24px 80px rgba(25,29,45,.10),0 2px 8px rgba(25,29,45,.04);backdrop-filter:blur(22px)}
 .pq-auth-kicker{margin-bottom:7px;color:#777a82;font-size:11px;font-weight:720;letter-spacing:.075em;text-transform:uppercase}.pq-auth-title{margin:0;color:#111216;font-size:24px;font-weight:740;letter-spacing:-.035em}.pq-auth-copy{margin:8px 0 18px;color:#777a82;font-size:13px;line-height:1.55}
 .pq-auth-note{display:flex;align-items:center;justify-content:center;gap:6px;margin-top:2px;color:#90939a;font-size:10.5px}.pq-auth-lock{width:7px;height:7px;border:1.5px solid #92959c;border-radius:2px}
+.st-key-pq_reload_auth_controls button{min-height:31px!important;margin-top:7px!important;border:0!important;background:transparent!important;color:#777a82!important;box-shadow:none!important;font-size:11px!important;font-weight:570!important}.st-key-pq_reload_auth_controls button:hover{color:#202126!important;background:#f5f5f6!important}
 .pq-preview{position:relative;margin-top:5.3rem;padding:10px;border:1px solid rgba(16,17,20,.12);border-radius:24px;background:rgba(255,255,255,.76);box-shadow:0 36px 110px rgba(33,38,60,.11),0 3px 10px rgba(33,38,60,.04)}
 .pq-preview-label{position:absolute;top:-27px;left:4px;color:#8c8f97;font-size:10px;font-weight:680;letter-spacing:.08em;text-transform:uppercase}.pq-window{overflow:hidden;min-height:620px;border:1px solid #e4e5e8;border-radius:17px;background:#f7f7f8}
 .pq-topbar{display:grid;grid-template-columns:210px 1fr auto;align-items:center;height:58px;padding:0 18px;border-bottom:1px solid #e6e7e9;background:rgba(255,255,255,.97)}
@@ -106,13 +107,22 @@ def render_login_landing(
                 '<div class="pq-auth-kicker">Your research workspace</div><h2 class="pq-auth-title">Enter PocketQuant</h2><p class="pq-auth-copy">Sign in to continue to your strategy chats, DSL projects and historical research.</p>',
                 unsafe_allow_html=True,
             )
+            auth_render = int(st.session_state.get("_auth_controls_render", 0) or 0)
             result = auth_component(
                 firebaseConfig=firebase_config,
                 logoutNonce=logout_nonce,
-                key="firebase_auth_gate",
+                key=f"firebase_auth_gate_{auth_render}",
                 default=None,
             )
             st.markdown('<div class="pq-auth-note"><span class="pq-auth-lock"></span>Authentication is verified server-side.</div>', unsafe_allow_html=True)
+            if st.button(
+                "Reload sign-in controls",
+                key="pq_reload_auth_controls",
+                use_container_width=True,
+                help="Use this if the sign-in controls did not load completely.",
+            ):
+                st.session_state._auth_controls_render = auth_render + 1
+                st.rerun()
 
     st.markdown('<div id="pq-platform-preview"></div>', unsafe_allow_html=True)
     st.markdown(PREVIEW_HTML, unsafe_allow_html=True)

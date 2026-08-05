@@ -37,4 +37,5 @@ def test_login_landing_contains_preview_and_unchanged_auth_gate():
     assert "pq-preview" in source
     assert "Interface preview · illustrative values" in source
     assert "auth_component(" in source
-    assert 'key="firebase_auth_gate"' in source
+    assert 'key=f"firebase_auth_gate_{auth_render}"' in source
+    assert "Reload sign-in controls" in source

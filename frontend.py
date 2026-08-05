@@ -4,6 +4,7 @@ import importlib
 import io
 import json
 import os
+import re
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -1057,6 +1058,43 @@ st.markdown(
         background: linear-gradient(135deg, #5065f5, #9963e9);
         font-size: 0.75rem;
     }
+    .pq-chat-working {
+        display: flex;
+        align-items: center;
+        gap: 0.8rem;
+        padding: 0.85rem 0.95rem;
+        margin: 0.1rem 0 0.7rem;
+        border: 1px solid #e2e4ea;
+        border-radius: 12px;
+        background: linear-gradient(135deg, rgba(80, 101, 245, 0.055), rgba(40, 191, 203, 0.045));
+    }
+    .pq-chat-working-pulse {
+        width: 0.72rem;
+        height: 0.72rem;
+        flex: 0 0 0.72rem;
+        border-radius: 50%;
+        background: #5065f5;
+        box-shadow: 0 0 0 0 rgba(80, 101, 245, 0.3);
+        animation: pq-working-pulse 1.45s ease-out infinite;
+    }
+    .pq-chat-working strong {
+        display: block;
+        color: #202126;
+        font-size: 0.9rem;
+        letter-spacing: -0.01em;
+    }
+    .pq-chat-working span {
+        display: block;
+        margin-top: 0.15rem;
+        color: #777a82;
+        font-size: 0.76rem;
+        line-height: 1.35;
+    }
+    @keyframes pq-working-pulse {
+        0% { box-shadow: 0 0 0 0 rgba(80, 101, 245, 0.30); }
+        70% { box-shadow: 0 0 0 0.55rem rgba(80, 101, 245, 0); }
+        100% { box-shadow: 0 0 0 0 rgba(80, 101, 245, 0); }
+    }
     .pq-upgrade-benefits {
         display: flex;
         flex-wrap: wrap;
@@ -1580,7 +1618,7 @@ def _active_nl_chat() -> dict:
 def _repair_chat_turn_sequence(chat: dict):
     """Backfill a neutral assistant turn where an older failed run stored no response."""
     messages = chat.get("messages", [])
-    if not isinstance(messages, list) or len(messages) < 2:
+    if not isinstance(messages, list) or not messages:
         return
 
     repaired = []
@@ -1603,6 +1641,20 @@ def _repair_chat_turn_sequence(chat: dict):
             )
             changed = True
         repaired.append(message)
+    request_is_running = bool(st.session_state.get("pending_nl_chat_message"))
+    if repaired and repaired[-1].get("role") == "user" and not request_is_running:
+        repaired.append(
+            {
+                "role": "assistant",
+                "content": (
+                    "This test was interrupted before PocketQuant could produce a result. "
+                    "Nothing was silently accepted: please send the request again to retry it."
+                ),
+                "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            }
+        )
+        chat.pop("active_request", None)
+        changed = True
     if changed:
         chat["messages"] = repaired
 
@@ -4664,7 +4716,49 @@ def _queue_natural_language_prompt(prompt: str) -> None:
     st.session_state.user_prompt_text = build_nl_chat_prompt(cleaned)
     st.session_state.pending_nl_chat_message = cleaned
     append_nl_chat_message("user", cleaned)
+    _active_nl_chat()["active_request"] = {
+        "prompt": cleaned,
+        "started_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+    }
+    _autosave_cloud_workspace()
     st.rerun()
+
+
+def _finish_natural_language_request() -> None:
+    """Clear a queued request only after it produced a result or visible failure."""
+
+    chat = _active_nl_chat()
+    chat.pop("active_request", None)
+    st.session_state.pending_nl_chat_message = ""
+
+
+def _scroll_to_chat_result(run_id: str) -> None:
+    """Move to the beginning of a new result once, never to the page bottom."""
+
+    safe_id = re.sub(r"[^A-Za-z0-9_-]", "", str(run_id))
+    if not safe_id:
+        return
+    components.html(
+        f"""
+        <script>
+        (() => {{
+          const id = "pq-chat-result-{safe_id}";
+          let attempts = 0;
+          const focusResult = () => {{
+            const target = window.parent.document.getElementById(id);
+            if (target) {{
+              target.scrollIntoView({{behavior: "smooth", block: "start"}});
+              return;
+            }}
+            if (attempts++ < 24) window.setTimeout(focusResult, 50);
+          }};
+          window.requestAnimationFrame(focusResult);
+        }})();
+        </script>
+        """,
+        height=0,
+        scrolling=False,
+    )
 
 
 FREE_PREVIEW_ASSETS = {
@@ -4680,25 +4774,31 @@ FREE_PREVIEW_PROMPTS = {
         "Historically simulate a BTC-USD momentum strategy on 1-hour candles. "
         "Enter long when the 9-period EMA crosses above the 21-period EMA while "
         "price is above its 100-period SMA. Exit when the 9-period EMA crosses "
-        "back below the 21-period EMA. Do not add risk-management rules yet."
+        "back below the 21-period EMA. Use a 4% simulated stop loss and halt the "
+        "historical test at a 15% maximum strategy drawdown. Do not add take-profit "
+        "or daily loss rules yet."
     ),
     ("BTC-USD", "rsi"): (
         "Historically simulate a BTC-USD RSI recovery strategy on 1-hour candles. "
         "Enter long when RSI 14 crosses back above 35 after being below 30. Exit "
-        "when RSI 14 crosses above 60 or falls back below 40. Do not add "
-        "risk-management rules yet."
+        "when RSI 14 crosses above 60 or falls back below 40. Use a 4% simulated "
+        "stop loss and halt the historical test at a 15% maximum strategy drawdown. "
+        "Do not add take-profit or daily loss rules yet."
     ),
     ("ETH-USD", "momentum"): (
         "Historically simulate an ETH-USD momentum strategy on 1-hour candles. "
         "Enter long when the 9-period EMA crosses above the 21-period EMA while "
         "price is above its 100-period SMA. Exit when the 9-period EMA crosses "
-        "back below the 21-period EMA. Do not add risk-management rules yet."
+        "back below the 21-period EMA. Use a 4% simulated stop loss and halt the "
+        "historical test at a 15% maximum strategy drawdown. Do not add take-profit "
+        "or daily loss rules yet."
     ),
     ("ETH-USD", "rsi"): (
         "Historically simulate an ETH-USD RSI recovery strategy on 1-hour candles. "
         "Enter long when RSI 14 crosses back above 35 after being below 30. Exit "
-        "when RSI 14 crosses above 60 or falls back below 40. Do not add "
-        "risk-management rules yet."
+        "when RSI 14 crosses above 60 or falls back below 40. Use a 4% simulated "
+        "stop loss and halt the historical test at a 15% maximum strategy drawdown. "
+        "Do not add take-profit or daily loss rules yet."
     ),
 }
 FREE_PREVIEW_TUTORIAL_STAGES = {
@@ -4740,15 +4840,17 @@ def _free_preview_merge_prompt(asset: str) -> str:
         "simulation. Enter long when the 9-period EMA crosses above the 21-period "
         "EMA while price is above its 100-period SMA and RSI 14 is between 45 and "
         "70. Exit when the 9-period EMA crosses below the 21-period EMA or RSI 14 "
-        "crosses below 40. Do not add risk-management rules yet."
+        "crosses below 40. Keep the 4% simulated stop loss and 15% maximum strategy "
+        "drawdown. Do not add take-profit or daily loss rules yet."
     )
 
 
 def _free_preview_risk_prompt(asset: str) -> str:
     return (
         f"Keep the latest combined {asset} strategy and its entry and exit rules "
-        "unchanged. Add simulated risk management with a 4% stop loss, an 8% take "
-        "profit, and a 3% maximum daily loss. Run the historical backtest again."
+        "unchanged. Keep the 4% stop loss and 15% maximum strategy drawdown, then "
+        "add an 8% take profit and a 3% maximum daily loss. Run the historical "
+        "backtest again."
     )
 
 
@@ -5162,6 +5264,11 @@ def _render_free_tutorial_next_step(chat: dict, usage: dict) -> str:
 
 def render_natural_language_chat_workspace():
     chat = _active_nl_chat()
+    inline_status = None
+    requested_scroll_id = str(
+        st.session_state.get("_nl_scroll_to_result_run_id", "") or ""
+    )
+    rendered_scroll_target = ""
 
     access_tier = _current_access_tier()
     free_preview = access_tier == billing_service.ACCESS_FREE
@@ -5225,12 +5332,24 @@ def render_natural_language_chat_workspace():
         for message in messages:
             role = "assistant" if message.get("role") == "assistant" else "user"
             avatar = ai_chat_avatar() if role == "assistant" else user_chat_avatar()
+            message_backtest_state = message.get("backtest_state")
+            message_run_id = (
+                str(message_backtest_state.get("run_id", ""))
+                if isinstance(message_backtest_state, dict)
+                else ""
+            )
+            if requested_scroll_id and message_run_id == requested_scroll_id:
+                safe_run_id = re.sub(r"[^A-Za-z0-9_-]", "", message_run_id)
+                st.markdown(
+                    f'<div id="pq-chat-result-{safe_run_id}" style="scroll-margin-top:5.4rem"></div>',
+                    unsafe_allow_html=True,
+                )
+                rendered_scroll_target = message_run_id
             with st.chat_message(role, avatar=avatar):
                 content = str(message.get("content", "")).strip()
                 if content:
                     st.markdown(content)
                 strategy_json = message.get("strategy_json")
-                message_backtest_state = message.get("backtest_state")
                 saved_backtest_summary = message.get("backtest_summary")
                 if (
                     not free_preview
@@ -5245,12 +5364,29 @@ def render_natural_language_chat_workspace():
                 elif isinstance(saved_backtest_summary, dict):
                     render_saved_backtest_summary(saved_backtest_summary)
 
+        if st.session_state.get("pending_nl_chat_message"):
+            with st.chat_message("assistant", avatar=ai_chat_avatar()):
+                st.markdown(
+                    """
+                    <div class="pq-chat-working">
+                      <span class="pq-chat-working-pulse"></span>
+                      <div><strong>PocketQuant is building your backtest</strong><span>Reading the idea, preparing historical prices and running the fixed rules.</span></div>
+                    </div>
+                    """,
+                    unsafe_allow_html=True,
+                )
+                inline_status = st.status("Reading your idea…", expanded=True)
+
         chat_backtest_state = chat.get("last_backtest_state")
         if chat_backtest_state is not None and not has_message_backtests:
             render_backtest_results(chat_backtest_state, chat_mode=True)
 
         if free_preview and messages:
             tutorial_stage = _render_free_tutorial_next_step(chat, usage)
+
+    if rendered_scroll_target:
+        st.session_state.pop("_nl_scroll_to_result_run_id", None)
+        _scroll_to_chat_result(rendered_scroll_target)
 
     remaining = int(usage.get("remaining", 0) or 0) if free_preview else 1
     temporarily_unavailable = bool(usage.get("temporarily_unavailable"))
@@ -5278,6 +5414,8 @@ def render_natural_language_chat_workspace():
 
     if free_preview and remaining <= 0 and not temporarily_unavailable:
         _render_upgrade_offer(key_prefix="free_nl", exhausted=True)
+
+    return inline_status
 
 
 def render_result_review_panel(run_id: str) -> bool:
@@ -5514,6 +5652,12 @@ def render_backtest_results(backtest_state: dict, *, chat_mode: bool = False):
         "Backtest results can be wrong, may omit real-world costs or market conditions, "
         "and are not investment advice."
     )
+    if float(metrics.get("max_drawdown_pct", 0.0) or 0.0) <= -50.0:
+        st.warning(
+            "This rule set failed the historical stress test and lost most of its "
+            "simulated equity. Treat this as a result to reject or revise—not as a "
+            "forecast of what the market will do."
+        )
 
     if _current_access_tier() != billing_service.ACCESS_FREE:
         with st.expander("View Quant Script", expanded=False):
@@ -6926,6 +7070,7 @@ with st.sidebar:
 
 
 retry_button = False
+nl_inline_status = None
 if app_mode == "DSL Coding":
     editor_col, copilot_col = st.columns([1.75, 1.1], gap="large")
     with editor_col:
@@ -6949,7 +7094,7 @@ if app_mode == "DSL Coding":
     with copilot_col:
         render_dsl_copilot(st.session_state.strategy_json_text)
 elif app_mode == "Natural Language":
-    render_natural_language_chat_workspace()
+    nl_inline_status = render_natural_language_chat_workspace()
 elif app_mode == "Research":
     render_research_workspace()
 elif app_mode == "Education":
@@ -6980,30 +7125,36 @@ if action is not None:
             )
         except Exception:
             st.session_state.pending_result_review_retry = False
-            st.session_state.pending_nl_chat_message = ""
             _restore_free_preview_tutorial_step()
             append_nl_chat_message(
                 "assistant",
                 "Free prompts are temporarily unavailable. Your idea was not sent; "
                 "please try again shortly.",
             )
+            _finish_natural_language_request()
+            _autosave_cloud_workspace()
             st.rerun()
         st.session_state._free_prompt_usage = claimed_usage
         st.session_state._free_usage_loaded_at = time.time()
         if not bool(claimed_usage.get("allowed")):
             st.session_state.pending_result_review_retry = False
-            st.session_state.pending_nl_chat_message = ""
             _restore_free_preview_tutorial_step()
             append_nl_chat_message(
                 "assistant",
                 "Your five free prompts are complete. Your chats and results remain "
                 "saved, and you can continue by unlocking the full workspace below.",
             )
+            _finish_natural_language_request()
+            _autosave_cloud_workspace()
             st.rerun()
 
-    status = st.status(
-        "Turning your idea into a backtest..." if free_request else "Running backtest...",
-        expanded=False,
+    status = (
+        nl_inline_status
+        if effective_input_mode == "Natural Language" and nl_inline_status is not None
+        else st.status(
+            "Turning your idea into a backtest..." if free_request else "Running backtest...",
+            expanded=False,
+        )
     )
     generated_strategy: dict | None = None
     backtest_result: dict | None = None
@@ -7011,7 +7162,6 @@ if action is not None:
     try:
         was_result_review_retry = bool(st.session_state.get("pending_result_review_retry"))
         st.session_state.pending_result_review_retry = False
-        st.session_state.pending_nl_chat_message = ""
         status.write("Reading your idea." if free_request else "Loading backtester module.")
         backtester = load_backtester_module()
 
@@ -7143,13 +7293,19 @@ if action is not None:
                 if evaluation.get("calibration_enabled")
                 else "adaptive calibration disabled; "
             )
+            drawdown_pct = float(result_metrics["max_drawdown_pct"])
+            result_lead = (
+                "Historical stress test failed for this rule set."
+                if drawdown_pct <= -50.0
+                else "Backtest complete."
+            )
             assistant_text = (
-                f"Backtest complete for the selected "
+                f"{result_lead} Selected "
                 f"{int(evaluation['test_start_percent'])}%–"
                 f"{int(evaluation['test_end_percent'])}% data window "
                 f"({calibration_summary}return "
                 f"{float(result_metrics['total_return_pct']):.2f}%, drawdown "
-                f"{float(result_metrics['max_drawdown_pct']):.2f}%, trades "
+                f"{drawdown_pct:.2f}%, trades "
                 f"{int(result_metrics['total_trades'])})."
             )
             backtest_state_copy = copy.deepcopy(st.session_state.last_backtest_state)
@@ -7160,6 +7316,11 @@ if action is not None:
                 backtest_state=backtest_state_copy,
             )
             _active_nl_chat()["last_backtest_state"] = backtest_state_copy
+            st.session_state._nl_scroll_to_result_run_id = str(
+                backtest_state_copy.get("run_id", "")
+            )
+            _finish_natural_language_request()
+            _autosave_cloud_workspace()
         sync_strategy_library_from_backtest_state(st.session_state.last_backtest_state)
         if effective_input_mode == "Natural Language":
             st.rerun()
@@ -7170,6 +7331,8 @@ if action is not None:
             if free_request:
                 _restore_free_preview_tutorial_step()
             append_nl_chat_message("assistant", str(exc))
+            _finish_natural_language_request()
+            _autosave_cloud_workspace()
             st.rerun()
         st.error(str(exc))
     except json.JSONDecodeError as exc:
@@ -7179,6 +7342,8 @@ if action is not None:
             if free_request:
                 _restore_free_preview_tutorial_step()
             append_nl_chat_message("assistant", failure_message)
+            _finish_natural_language_request()
+            _autosave_cloud_workspace()
             st.rerun()
         st.error(failure_message)
     except ModuleNotFoundError as exc:
@@ -7195,6 +7360,8 @@ if action is not None:
             if free_request:
                 _restore_free_preview_tutorial_step()
             append_nl_chat_message("assistant", failure_message)
+            _finish_natural_language_request()
+            _autosave_cloud_workspace()
             st.rerun()
         st.error(failure_message)
     except Exception as exc:
@@ -7214,6 +7381,8 @@ if action is not None:
                 failure_message,
                 strategy_payload=invalid_strategy,
             )
+            _finish_natural_language_request()
+            _autosave_cloud_workspace()
             st.rerun()
 
         st.error(failure_message)
