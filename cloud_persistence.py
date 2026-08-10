@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import copy
 from datetime import datetime, timezone
+from functools import lru_cache
 import hashlib
 import json
 import os
@@ -22,14 +23,20 @@ STATE_VERSION = 1
 WORKSPACE_RESET_FIELD = "reset_workspace_on_next_load"
 WORKSPACE_COLLECTIONS = (
     "nl_chats",
+    "lite_nl_chats",
     "research_chats",
     "dsl_projects",
     "litescript_projects",
     "state",
 )
 
+# Firestore reserves field names matching ``__.*__``. Keep the marker both
+# namespaced and legal so the reversible encoding works against the real API.
+_FIRESTORE_ARRAY_MARKER = "pocketquant_nested_array_v1"
+
 PREFERENCE_KEYS = (
     "active_nl_chat_id",
+    "active_lite_nl_chat_id",
     "active_research_chat_id",
     "active_dsl_project_id",
     "active_litescript_project_id",
@@ -99,6 +106,54 @@ def _json_safe(value: Any) -> Any:
     return str(value)
 
 
+def _firestore_encode(value: Any) -> Any:
+    """Encode JSON-safe state without Firestore's nested-array limitation.
+
+    Strategy clauses intentionally use structures such as ``[[condition_a,
+    condition_b], [condition_c]]``. Firestore rejects an array whose direct
+    child is another array. Representing every logical array as a marked map
+    keeps arbitrary nesting valid and fully reversible while leaving scalar and
+    mapping fields readable.
+    """
+    value = _json_safe(value)
+    if isinstance(value, list):
+        return {
+            _FIRESTORE_ARRAY_MARKER: [
+                _firestore_encode(item)
+                for item in value
+            ]
+        }
+    if isinstance(value, dict):
+        return {
+            str(key): _firestore_encode(nested)
+            for key, nested in value.items()
+        }
+    return value
+
+
+def _firestore_decode(value: Any) -> Any:
+    """Restore values written by :func:`_firestore_encode`.
+
+    Documents saved by older PocketQuant revisions remain compatible because
+    ordinary Firestore arrays and mappings are decoded recursively as-is.
+    """
+    if isinstance(value, list):
+        return [_firestore_decode(item) for item in value]
+    if isinstance(value, dict):
+        if set(value) == {_FIRESTORE_ARRAY_MARKER} and isinstance(
+            value.get(_FIRESTORE_ARRAY_MARKER), list
+        ):
+            return [
+                _firestore_decode(item)
+                for item in value[_FIRESTORE_ARRAY_MARKER]
+            ]
+        return {
+            str(key): _firestore_decode(nested)
+            for key, nested in value.items()
+        }
+    return value
+
+
 def _compact_backtest(backtest_state: Any) -> dict | None:
     if not isinstance(backtest_state, dict):
         return None
@@ -158,6 +213,33 @@ def compact_nl_chat(chat: dict, order_index: int = 0) -> dict:
     if isinstance(active_request, dict):
         compact_chat["active_request"] = _json_safe(copy.deepcopy(active_request))
     return compact_chat
+
+
+def compact_lite_nl_chat(chat: dict, order_index: int = 0) -> dict:
+    """Persist Lite NL source alongside its deterministic compiled strategy."""
+
+    messages = []
+    for message in chat.get("messages", []):
+        if not isinstance(message, dict):
+            continue
+        compact = {
+            key: copy.deepcopy(message.get(key))
+            for key in (
+                "role", "content", "created_at", "litescript", "strategy_json",
+            )
+            if message.get(key) is not None
+        }
+        backtest = _compact_backtest(message.get("backtest_state"))
+        if backtest:
+            compact["backtest_summary"] = backtest
+        messages.append(_json_safe(compact))
+    return {
+        "id": str(chat.get("id", "")),
+        "title": str(chat.get("title", "New Lite NL chat")),
+        "created_at": str(chat.get("created_at", "")),
+        "messages": messages,
+        "order_index": int(order_index),
+    }
 
 
 def compact_research_chat(chat: dict, order_index: int = 0) -> dict:
@@ -226,6 +308,11 @@ def compact_workspace(state: Any) -> dict:
             for index, chat in enumerate(get("nl_chats", []))
             if isinstance(chat, dict) and chat.get("id")
         ],
+        "lite_nl_chats": [
+            compact_lite_nl_chat(chat, index)
+            for index, chat in enumerate(get("lite_nl_chats", []))
+            if isinstance(chat, dict) and chat.get("id")
+        ],
         "research_chats": [
             compact_research_chat(chat, index)
             for index, chat in enumerate(get("research_chats", []))
@@ -254,6 +341,23 @@ def workspace_fingerprint(workspace: dict) -> str:
     return hashlib.sha256(encoded).hexdigest()
 
 
+def workspace_save_required(
+    fingerprint: str,
+    last_saved_fingerprint: str | None,
+    persistence_error: str | None = None,
+) -> bool:
+    """Return whether autosave must contact Firestore.
+
+    A previous transient failure must force a retry even when the workspace has
+    returned to the last known fingerprint. Otherwise the UI can retain a stale
+    "cloud save unavailable" state forever without issuing another write.
+    """
+
+    return bool(str(persistence_error or "").strip()) or (
+        fingerprint != str(last_saved_fingerprint or "")
+    )
+
+
 def persistence_enabled() -> bool:
     explicit = os.getenv("POCKETQUANT_PERSISTENCE_ENABLED")
     if explicit is not None:
@@ -261,7 +365,17 @@ def persistence_enabled() -> bool:
     return bool(os.getenv("K_SERVICE"))
 
 
+@lru_cache(maxsize=1)
 def _firestore_client():
+    """Return one process-wide Firestore client.
+
+    Firestore clients own native gRPC channels and background threads.  Creating
+    a new client on every Streamlit rerun (including editor updates) leaks those
+    resources until the Cloud Run process becomes unstable.  A client is
+    thread-safe and the deployment project is immutable for the lifetime of a
+    container, so one cached instance is the correct lifecycle here.
+    """
+
     from google.cloud import firestore
 
     project = os.getenv("POCKETQUANT_FIRESTORE_PROJECT") or os.getenv(
@@ -277,7 +391,7 @@ def _profile_reference(client, profile_id: str):
 def _load_documents(profile_ref, collection_name: str) -> list[dict]:
     documents = []
     for snapshot in profile_ref.collection(collection_name).stream():
-        value = snapshot.to_dict() or {}
+        value = _firestore_decode(snapshot.to_dict() or {})
         value.setdefault("id", snapshot.id)
         documents.append(value)
     documents.sort(key=lambda item: int(item.get("order_index", 0)))
@@ -294,7 +408,7 @@ def load_workspace(profile_id: str, client=None) -> dict | None:
         return None
     preference_snapshot = profile_ref.collection("state").document("preferences").get()
     preferences = (
-        preference_snapshot.to_dict() or {}
+        _firestore_decode(preference_snapshot.to_dict() or {})
         if preference_snapshot.exists
         else {}
     )
@@ -304,6 +418,7 @@ def load_workspace(profile_id: str, client=None) -> dict | None:
         "version": STATE_VERSION,
         "preferences": preferences,
         "nl_chats": _load_documents(profile_ref, "nl_chats"),
+        "lite_nl_chats": _load_documents(profile_ref, "lite_nl_chats"),
         "research_chats": _load_documents(profile_ref, "research_chats"),
         "dsl_projects": _load_documents(profile_ref, "dsl_projects"),
         "litescript_projects": _load_documents(
@@ -362,7 +477,7 @@ def _replace_collection(batch, collection_ref, documents: list[dict]) -> None:
     for document in documents:
         payload = copy.deepcopy(document)
         document_id = str(payload.pop("id"))
-        batch.set(collection_ref.document(document_id), payload)
+        batch.set(collection_ref.document(document_id), _firestore_encode(payload))
 
 
 def save_workspace(
@@ -388,8 +503,16 @@ def save_workspace(
     )
     preferences = copy.deepcopy(workspace.get("preferences", {}))
     preferences.update({"version": STATE_VERSION, "updated_at": now})
-    batch.set(profile_ref.collection("state").document("preferences"), preferences)
+    batch.set(
+        profile_ref.collection("state").document("preferences"),
+        _firestore_encode(preferences),
+    )
     _replace_collection(batch, profile_ref.collection("nl_chats"), workspace["nl_chats"])
+    _replace_collection(
+        batch,
+        profile_ref.collection("lite_nl_chats"),
+        workspace["lite_nl_chats"],
+    )
     _replace_collection(
         batch,
         profile_ref.collection("research_chats"),
@@ -416,6 +539,7 @@ def apply_workspace_to_state(workspace: dict | None, state: Any) -> None:
             state[key] = copy.deepcopy(value)
     for key in (
         "nl_chats",
+        "lite_nl_chats",
         "research_chats",
         "dsl_projects",
         "litescript_projects",

@@ -81,6 +81,7 @@ class Expression:
     text: str
     columns: tuple[str, ...] = ()
     runtime: bool = False
+    condition_semantics: str | None = None
 
     @property
     def column(self) -> str | None:
@@ -225,6 +226,7 @@ _STATE_FUNCTIONS = {
 # complete feature API, including functions added after this module.
 _FEATURE_POSITIONAL = {
     "true_range": ("high", "low", "close"), "atr": ("high", "low", "close", "lookback"),
+    "formula": ("expression",),
     "linear_transform": ("source",), "observation_statistic": ("source",),
     "rolling_min": ("source", "lookback"), "rolling_max": ("source", "lookback"),
     "rolling_mean": ("source", "lookback"), "rolling_std": ("source", "lookback"),
@@ -292,6 +294,280 @@ _RISK_KEYS = {
     "max_drawdown": "max_drawdown_pct", "max_daily_loss": "max_daily_loss_pct",
     "max_weekly_loss": "max_weekly_loss_pct", "max_monthly_loss": "max_monthly_loss_pct",
 }
+
+
+_DEFAULT_MARKET_NAME = "__litescript_default_market__"
+_COMPACT_VALUE_FUNCTIONS = tuple(
+    sorted(_OHLCV | set(_INDICATORS), key=len, reverse=True)
+)
+
+
+def _split_top_level(text: str, delimiter: str) -> list[str]:
+    """Split on a word or character only when it is outside parentheses."""
+
+    parts: list[str] = []
+    start = 0
+    depth = 0
+    quote = ""
+    escaped = False
+    lowered = text.casefold()
+    index = 0
+    word_delimiter = delimiter.replace("_", "").isalpha()
+    while index < len(text):
+        char = text[index]
+        if quote:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == quote:
+                quote = ""
+            index += 1
+            continue
+        if char in {"'", '"'}:
+            quote = char
+            index += 1
+            continue
+        if char in "([{":
+            depth += 1
+            index += 1
+            continue
+        if char in ")]}":
+            depth = max(0, depth - 1)
+            index += 1
+            continue
+        if depth == 0:
+            if word_delimiter:
+                end = index + len(delimiter)
+                if (
+                    lowered[index:end] == delimiter
+                    and (index == 0 or not (text[index - 1].isalnum() or text[index - 1] == "_"))
+                    and (end == len(text) or not (text[end].isalnum() or text[end] == "_"))
+                ):
+                    parts.append(text[start:index].strip())
+                    start = end
+                    index = end
+                    continue
+            elif char == delimiter:
+                parts.append(text[start:index].strip())
+                start = index + 1
+        index += 1
+    if not parts:
+        return [text.strip()]
+    parts.append(text[start:].strip())
+    return parts
+
+
+def _has_balanced_outer_parentheses(text: str) -> bool:
+    value = text.strip()
+    if len(value) < 2 or value[0] != "(" or value[-1] != ")":
+        return False
+    depth = 0
+    quote = ""
+    escaped = False
+    for index, char in enumerate(value):
+        if quote:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == quote:
+                quote = ""
+            continue
+        if char in {"'", '"'}:
+            quote = char
+        elif char == "(":
+            depth += 1
+        elif char == ")":
+            depth -= 1
+            if depth == 0 and index != len(value) - 1:
+                return False
+    return depth == 0
+
+
+def _compact_terminal(expression: str) -> str:
+    """Add calls to bare chart values inside compact action expressions."""
+
+    result = expression.strip()
+    for name in _COMPACT_VALUE_FUNCTIONS:
+        result = re.sub(
+            rf"(?<![\w.]){re.escape(name)}\b(?!\s*\()",
+            f"{name}()",
+            result,
+            flags=re.I,
+        )
+    return result
+
+
+def _compact_expression(expression: str) -> str:
+    """Translate readable infix conditions to the existing expression syntax."""
+
+    value = expression.strip()
+    while _has_balanced_outer_parentheses(value):
+        value = value[1:-1].strip()
+
+    for delimiter, symbol in (("or", "|"), ("and", "&")):
+        parts = _split_top_level(value, delimiter)
+        if len(parts) > 1:
+            return f" {symbol} ".join(
+                f"({_compact_expression(part)})" for part in parts
+            )
+
+    if value.casefold().startswith("not "):
+        return f"~({_compact_expression(value[4:])})"
+
+    normalized = re.sub(r"\bcross(?:es)?\s+above\b", "crosses_above", value, flags=re.I)
+    normalized = re.sub(r"\bcross(?:es)?\s+below\b", "crosses_below", normalized, flags=re.I)
+    for operator, function_name in (
+        ("crosses_above", "cross_above"),
+        ("cross_above", "cross_above"),
+        ("crosses_below", "cross_below"),
+        ("cross_below", "cross_below"),
+    ):
+        parts = _split_top_level(normalized, operator)
+        if len(parts) == 2 and all(parts):
+            return (
+                f"{function_name}({_compact_terminal(parts[0])}, "
+                f"{_compact_terminal(parts[1])})"
+            )
+    return _compact_terminal(normalized)
+
+
+def _risk_statements(body: str, *, line_number: int) -> str:
+    statements: list[str] = []
+    aliases = {
+        "stop": "stop_loss",
+        "sl": "stop_loss",
+        "stop_loss": "stop_loss",
+        "take": "take_profit",
+        "tp": "take_profit",
+        "take_profit": "take_profit",
+        "max_drawdown": "max_drawdown",
+        "max_daily_loss": "max_daily_loss",
+        "max_weekly_loss": "max_weekly_loss",
+        "max_monthly_loss": "max_monthly_loss",
+    }
+    for item in _split_top_level(body, ","):
+        normalized = item.strip()
+        if not normalized:
+            continue
+        if normalized.casefold() in {"once_per_setup", "once per setup"}:
+            statements.append("max_trades_per_setup = 1")
+            continue
+        match = re.fullmatch(r"([A-Za-z_][\w ]*)\s*=\s*(.+)", normalized)
+        if not match:
+            raise QuantScriptError(
+                f"line {line_number}: Unknown compact risk setting `{normalized}`."
+            )
+        key = match.group(1).strip().casefold().replace(" ", "_")
+        value = match.group(2).strip()
+        if key in {"once_per_setup", "max_trades_per_setup"}:
+            statements.append(f"max_trades_per_setup = {value}")
+            continue
+        target = aliases.get(key)
+        if target is None:
+            raise QuantScriptError(
+                f"line {line_number}: Unknown compact risk setting `{key}`."
+            )
+        statements.append(f"{target} = {value}")
+    if not statements:
+        raise QuantScriptError(f"line {line_number}: `risk:` requires at least one setting.")
+    return "; ".join(statements)
+
+
+def _split_inline_comment(line: str) -> tuple[str, str]:
+    quote = ""
+    escaped = False
+    for index, char in enumerate(line):
+        if quote:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == quote:
+                quote = ""
+            continue
+        if char in {"'", '"'}:
+            quote = char
+        elif char == "#":
+            return line[:index].rstrip(), line[index:]
+    return line.rstrip(), ""
+
+
+def normalize_litescript_source(source: str) -> str:
+    """Expand optional compact LiteScript sugar into the established syntax.
+
+    Existing declaration syntax passes through unchanged.  The normalization is
+    deterministic and contains no execution or strategy logic; it only supplies
+    a default market and expands compact action/configuration statements.
+    """
+
+    source = textwrap.dedent(str(source)).strip()
+    output: list[str] = []
+    risk_block_indent: int | None = None
+    for line_number, original in enumerate(source.splitlines(), start=1):
+        code, comment = _split_inline_comment(original)
+        stripped = code.strip()
+        indent = len(original) - len(original.lstrip())
+        if not stripped or stripped.startswith("#"):
+            output.append(original)
+            continue
+
+        def emit(statement: str) -> None:
+            output.append(f"{statement}  {comment}".rstrip() if comment else statement)
+
+        if risk_block_indent is not None and indent > risk_block_indent:
+            emit(" " * risk_block_indent + _risk_statements(stripped, line_number=line_number))
+            continue
+        risk_block_indent = None
+
+        use_match = re.fullmatch(
+            r"use\s+(.+?)\s*,\s*([^\s]+)(?:\s+as\s+([A-Za-z_]\w*))?",
+            stripped,
+            flags=re.I,
+        )
+        if use_match:
+            ticker, interval, alias = use_match.groups()
+            market_call = f"asset({ticker.strip()!r}, {interval.strip()})"
+            if alias:
+                emit(
+                    f"{alias} = {market_call}; {_DEFAULT_MARKET_NAME} = {alias}"
+                )
+            else:
+                emit(f"{_DEFAULT_MARKET_NAME} = {market_call}")
+            continue
+
+        action_match = re.fullmatch(
+            r"(long|short)\s+when\s+(.+)", stripped, flags=re.I
+        )
+        if action_match:
+            direction, condition = action_match.groups()
+            emit(
+                f"entry = {_compact_expression(condition)}; "
+                f"direction = {direction.casefold()}"
+            )
+            continue
+
+        action_match = re.fullmatch(
+            r"(entry|exit|pause)\s+when\s+(.+)", stripped, flags=re.I
+        )
+        if action_match:
+            action, condition = action_match.groups()
+            emit(f"{action.casefold()} = {_compact_expression(condition)}")
+            continue
+
+        risk_match = re.fullmatch(r"risk\s*:\s*(.*)", stripped, flags=re.I)
+        if risk_match:
+            body = risk_match.group(1).strip()
+            if body:
+                emit(_risk_statements(body, line_number=line_number))
+            else:
+                risk_block_indent = indent
+                output.append("")
+            continue
+
+        output.append(original)
+    return "\n".join(output)
 
 
 def _rewrite_source(source: str) -> str:
@@ -448,6 +724,8 @@ class _Compiler:
         self.order_groups: dict[str, dict[str, Any]] = {}
         self.order_rules: list[dict[str, Any]] = []
         self.constraints: dict[str, Any] = {}
+        self.default_market: Market | None = None
+        self._inline_feature_counter = 0
         self._sequence = 0
 
     def error(self, node: ast.AST, message: str) -> QuantScriptError:
@@ -457,7 +735,7 @@ class _Compiler:
         return QuantScriptError(location + message)
 
     def compile(self) -> dict[str, Any]:
-        rewritten = _rewrite_source(self.source)
+        rewritten = _rewrite_source(normalize_litescript_source(self.source))
         try:
             tree = ast.parse(rewritten, mode="exec")
         except SyntaxError as exc:
@@ -488,6 +766,11 @@ class _Compiler:
     def assign(self, name: str, node: ast.AST, owner: ast.AST) -> None:
         value = self.evaluate(node)
         lowered = name.lower()
+        if lowered == _DEFAULT_MARKET_NAME:
+            if not isinstance(value, Market):
+                raise self.error(node, "The compact `use` statement must resolve to one market.")
+            self.default_market = value
+            return
         if lowered in {"entry", "pause", "exit"}:
             self.actions[lowered].append(self.as_boolean(value, node))
             return
@@ -622,11 +905,16 @@ class _Compiler:
             left = self.evaluate(node.left)
             right = self.evaluate(node.comparators[0])
             operator = _operator(node.ops[0])
-            left_expr = _expression(left)
-            right_runtime = isinstance(right, Expression) and right.runtime
+            left_expr = self.expression_value(left, node.left)
+            right_value = (
+                self.expression_value(right, node.comparators[0])
+                if isinstance(right, FeatureCall)
+                else right
+            )
+            right_runtime = isinstance(right_value, Expression) and right_value.runtime
             if left_expr.runtime or right_runtime:
-                return Boolean("runtime", (RuntimeCondition(left_expr, operator, right),))
-            return self.comparison(left, operator, right)
+                return Boolean("runtime", (RuntimeCondition(left_expr, operator, right_value),))
+            return self.comparison(left_expr, operator, right_value, node=node)
         if isinstance(node, ast.Call):
             return self.call(node)
         raise self.error(node, f"Unsupported expression `{type(node).__name__}`.")
@@ -647,7 +935,8 @@ class _Compiler:
         symbol = next((text for kind, text in operator.items() if isinstance(node.op, kind)), None)
         if symbol is None:
             raise self.error(node, "Numerical expressions support +, -, * and /.")
-        left_expr, right_expr = _expression(left), _expression(right)
+        left_expr = self.expression_value(left, node.left)
+        right_expr = self.expression_value(right, node.right)
         return Expression(
             f"[{left_expr.text} {symbol} {right_expr.text}]",
             _columns(left_expr, right_expr),
@@ -698,10 +987,10 @@ class _Compiler:
             return Expression(f"({column})", (column,))
         if name in {"cross_above", "crosses_above"}:
             self.require_arity(node, args, 2)
-            return self.comparison(args[0], ">", args[1], cross=True)
+            return self.comparison(args[0], ">", args[1], cross=True, node=node)
         if name in {"cross_below", "crosses_below"}:
             self.require_arity(node, args, 2)
-            return self.comparison(args[0], "<", args[1], cross=True)
+            return self.comparison(args[0], "<", args[1], cross=True, node=node)
         if name in {"all_of", "all"}:
             return Boolean("and", tuple(self.as_boolean(value, node) for value in args))
         if name in {"any_of", "any"}:
@@ -816,21 +1105,37 @@ class _Compiler:
         return Expression(f"({column})", (column,))
 
     def indicator(self, name: str, args: tuple[Any, ...], kwargs: Mapping[str, Any], node: ast.AST) -> Expression:
+        lookback_value: Any | None = None
         if not args:
-            raise self.error(node, f"{name}() requires a market.")
-        if isinstance(args[0], (Market, Book)):
+            market = self.require_default_market(node, name)
+        elif isinstance(args[0], (int, float)):
+            lookback_value = args[0]
+            if len(args) == 1:
+                market = self.require_default_market(node, name)
+            elif len(args) == 2 and isinstance(args[1], (Market, Book)):
+                market = self.as_market(args[1], node)
+            elif len(args) == 3:
+                market = Market(_canonical_asset(args[1]), _canonical_interval(args[2]))
+            else:
+                raise self.error(
+                    node,
+                    f"{name}() compact form is {name}(lookback, optional_asset, optional_interval).",
+                )
+        elif isinstance(args[0], (Market, Book)):
             market = self.as_market(args[0], node)
-            lookback_position = 1
+            if len(args) > 1:
+                lookback_value = args[1]
         elif len(args) >= 2:
             market = Market(_canonical_asset(args[0]), _canonical_interval(args[1]))
-            lookback_position = 2
+            if len(args) > 2:
+                lookback_value = args[2]
         else:
             raise self.error(node, f"{name}() needs a named market or asset plus interval.")
         if name in _LOOKBACK_INDICATORS:
             lookback = int(
                 self.scalar(
-                    args[lookback_position]
-                    if len(args) > lookback_position
+                    lookback_value
+                    if lookback_value is not None
                     else kwargs.get("lookback", 14)
                 )
             )
@@ -840,11 +1145,36 @@ class _Compiler:
         return Expression(f"({column})", (column,))
 
     def market_from_args(self, args: tuple[Any, ...], node: ast.AST) -> Market:
+        if not args:
+            return self.require_default_market(node, "market row")
         if len(args) == 1:
             return self.as_market(args[0], node)
         if len(args) == 2:
             return Market(_canonical_asset(args[0]), _canonical_interval(args[1]))
         raise self.error(node, "Market rows use close(market) or close(asset, interval).")
+
+    def require_default_market(self, node: ast.AST, caller: str) -> Market:
+        market = self.resolved_default_market()
+        if market is None:
+            raise self.error(
+                node,
+                f"{caller} needs a market. Add `use BTCUSD, 1h`, pass a named market, "
+                "or pass an asset and interval explicitly.",
+            )
+        return market
+
+    def resolved_default_market(self) -> Market | None:
+        """Return the explicit default or the only unambiguous named market."""
+
+        if self.default_market is not None:
+            return self.default_market
+        unique_markets = {
+            market.prefix: market
+            for market in self.markets.values()
+        }
+        if len(unique_markets) == 1:
+            return next(iter(unique_markets.values()))
+        return None
 
     def as_market(self, value: Any, node: ast.AST) -> Market:
         if isinstance(value, Market):
@@ -853,17 +1183,46 @@ class _Compiler:
             return value.market
         raise self.error(node, "Expected a named market created with asset(TICKER, interval).")
 
-    def comparison(self, left: Any, operator: str, right: Any, *, cross: bool = False) -> Boolean:
+    def comparison(
+        self,
+        left: Any,
+        operator: str,
+        right: Any,
+        *,
+        cross: bool = False,
+        node: ast.AST | None = None,
+    ) -> Boolean:
+        owner = node or ast.Constant(value=None)
+        left = self.expression_value(left, owner)
+        right = self.expression_value(right, owner) if isinstance(right, FeatureCall) else right
         self._sequence += 1
         comparison = Comparison(left, operator, right, cross=cross, sequence=self._sequence)
         self.comparisons.append(comparison)
         return Boolean("comparison", (comparison,))
 
+    def expression_value(self, value: Any, node: ast.AST) -> Expression:
+        if isinstance(value, FeatureCall):
+            value = self.materialize_inline_feature(value, node)
+        return _expression(value)
+
+    def materialize_inline_feature(self, call: FeatureCall, node: ast.AST) -> Expression:
+        self._inline_feature_counter += 1
+        safe_name = re.sub(r"\W+", "_", call.name).strip("_") or "feature"
+        return self.materialize_feature(
+            f"inline_{safe_name}_{self._inline_feature_counter}",
+            call,
+            node,
+        )
+
     def as_boolean(self, value: Any, node: ast.AST) -> Boolean:
+        if isinstance(value, FeatureCall):
+            value = self.materialize_inline_feature(value, node)
         if isinstance(value, Boolean):
             return value
         if isinstance(value, bool):
             return Boolean("constant", (value,))
+        if isinstance(value, Expression) and value.condition_semantics == "positive":
+            return self.comparison(value, ">", 0, node=node)
         raise self.error(node, "Expected a comparison or boolean combination.")
 
     def boolean_comparisons(self, value: Boolean) -> list[Comparison]:
@@ -876,13 +1235,192 @@ class _Compiler:
         return found
 
     def materialize_feature(self, target: str, call: FeatureCall, node: ast.AST) -> Expression:
+        call = self.apply_default_market_inputs(call, node)
+        call = self.normalize_event_count_boundaries(call, node)
+        call = FeatureCall(
+            call.name,
+            tuple(self.resolve_feature_input(value, node) for value in call.args),
+            {
+                key: self.resolve_feature_input(value, node)
+                for key, value in call.kwargs.items()
+            },
+            raw=call.raw,
+        )
         if call.raw is not None:
             output = self.explicit_output_name(target, call.args, call.kwargs)
             self.features[output] = call.raw
             return Expression(f"({output})", (output,))
         output = self.feature_output_name(target, call.args, call.kwargs, node)
         self.features[output] = self.serialize_call(call.name, call.args, call.kwargs)
-        return Expression(f"({output})", (output,))
+        condition_semantics = None
+        if call.name == "event_pulse":
+            condition_semantics = "positive"
+        elif call.name == "event_count":
+            output_mode = call.kwargs.get("output", "completed")
+            if isinstance(output_mode, Symbol):
+                output_mode = output_mode.value
+            if str(output_mode).strip().lower() == "active":
+                condition_semantics = "positive"
+        return Expression(
+            f"({output})",
+            (output,),
+            condition_semantics=condition_semantics,
+        )
+
+    def normalize_event_count_boundaries(
+        self,
+        call: FeatureCall,
+        node: ast.AST,
+    ) -> FeatureCall:
+        """Translate the readable ``start + end`` episode shorthand safely.
+
+        Event pulses are sparse series, so adding them numerically is not a
+        reliable event union (``1 + NaN`` is ``NaN``). In ``event_count`` the
+        intent is nevertheless unambiguous: the left pulse opens the episode
+        and the right pulse closes it. Translate that spelling to the engine's
+        native, causal ``start_event``/``end_event`` form.
+        """
+
+        if call.name != "event_count" or "boundary_event" not in call.kwargs:
+            return call
+
+        kwargs = dict(call.kwargs)
+        boundary = kwargs.get("boundary_event")
+        if not isinstance(boundary, Expression):
+            return call
+
+        match = re.fullmatch(
+            r"\[\(([^()]+)\)\s*\+\s*\(([^()]+)\)\]",
+            boundary.text.strip(),
+        )
+        if match is None:
+            return call
+        if "start_event" in kwargs or "end_event" in kwargs:
+            raise self.error(
+                node,
+                "event_count() cannot combine `boundary_event=start + end` "
+                "with explicit start_event/end_event arguments.",
+            )
+        if "boundary_mode" in kwargs or "boundary_value" in kwargs:
+            raise self.error(
+                node,
+                "`boundary_mode` and `boundary_value` apply only to a single "
+                "repeating boundary. With `boundary_event=start + end`, use "
+                "start_mode/start_value and end_mode/end_value.",
+            )
+
+        start_column, end_column = match.groups()
+        kwargs.pop("boundary_event")
+        kwargs["start_event"] = Expression(f"({start_column})", (start_column,))
+        kwargs["end_event"] = Expression(f"({end_column})", (end_column,))
+        return FeatureCall(call.name, call.args, kwargs, raw=call.raw)
+
+    def apply_default_market_inputs(
+        self,
+        call: FeatureCall,
+        node: ast.AST,
+    ) -> FeatureCall:
+        """Fill only market-derived feature inputs from the compact default.
+
+        Semantic inputs such as points, events, levels, and thresholds are never
+        invented.  Generic chart inputs (`source`, OHLCV) can safely inherit the
+        selected chart, just as indicators do.
+        """
+
+        default_market = self.resolved_default_market()
+        if call.raw is not None or default_market is None:
+            return call
+        positional = _FEATURE_POSITIONAL.get(call.name)
+        if not positional:
+            return call
+        market_inputs = {"source", "open", "high", "low", "close", "volume"}
+        supplied: dict[str, Any] = {}
+        args = list(call.args)
+        shifted = False
+        if args and isinstance(args[0], (int, float)) and positional[0] in market_inputs:
+            first_semantic = next(
+                (index for index, name in enumerate(positional) if name not in market_inputs),
+                None,
+            )
+            if first_semantic is not None and len(args) <= len(positional) - first_semantic:
+                supplied.update(
+                    zip(positional[first_semantic:first_semantic + len(args)], args)
+                )
+                shifted = True
+        if not shifted:
+            supplied.update(zip(positional, args))
+        for key, value in call.kwargs.items():
+            if key in supplied:
+                raise self.error(node, f"{call.name}() repeats `{key}`.")
+            supplied[key] = value
+
+        inserted = False
+        # Bare OHLCV names are valid compact aliases only when they occupy a
+        # market-data parameter.  This preserves enum uses such as
+        # ``direction=low`` while translating ``pivot_price(low, ...)`` and
+        # ``event_pulse(close, ...)`` to real dataframe columns.
+        ohlcv_names = {"open", "high", "low", "close", "volume"}
+        for name, value in list(supplied.items()):
+            if name not in market_inputs or not isinstance(value, Symbol):
+                continue
+            field = str(value.value).strip().lower()
+            if field not in ohlcv_names:
+                continue
+            column = f"{default_market.prefix}_{field}"
+            supplied[name] = Expression(f"({column})", (column,))
+            inserted = True
+        for name in positional:
+            if name not in supplied and name in market_inputs:
+                column_name = "close" if name == "source" else name
+                column = f"{default_market.prefix}_{column_name}"
+                supplied[name] = Expression(f"({column})", (column,))
+                inserted = True
+        if not shifted and not inserted:
+            return call
+
+        ordered = {
+            name: supplied.pop(name)
+            for name in positional
+            if name in supplied
+        }
+        ordered.update(supplied)
+        return FeatureCall(call.name, (), ordered, raw=call.raw)
+
+    def resolve_feature_input(self, value: Any, node: ast.AST) -> Any:
+        if isinstance(value, FeatureCall):
+            return self.materialize_inline_feature(value, node)
+        if isinstance(value, Expression) and value.column is None:
+            if value.runtime:
+                raise self.error(
+                    node,
+                    "Runtime portfolio or position values cannot be used as "
+                    "historical dataframe feature inputs.",
+                )
+            self._inline_feature_counter += 1
+            safe_name = f"inline_formula_{self._inline_feature_counter}"
+            output_column = None
+            if value.columns:
+                parts = value.columns[0].split("_", 2)
+                if len(parts) == 3 and parts[0] in _INTERVALS:
+                    output_column = f"{parts[0]}_{parts[1]}_{safe_name}"
+            kwargs: dict[str, Any] = {"expression": value.text}
+            if output_column is not None:
+                kwargs["output_column"] = output_column
+            return self.materialize_feature(
+                safe_name,
+                FeatureCall("formula", (), kwargs),
+                node,
+            )
+        if isinstance(value, list):
+            return [self.resolve_feature_input(item, node) for item in value]
+        if isinstance(value, tuple):
+            return tuple(self.resolve_feature_input(item, node) for item in value)
+        if isinstance(value, Mapping):
+            return {
+                key: self.resolve_feature_input(item, node)
+                for key, item in value.items()
+            }
+        return value
 
     def explicit_output_name(self, target: str, args: Sequence[Any], kwargs: Mapping[str, Any]) -> str:
         output = kwargs.get("output_column") if kwargs else None
@@ -900,6 +1438,9 @@ class _Compiler:
         market_value = kwargs.get("market")
         if isinstance(market_value, Market):
             return f"{market_value.prefix}_{target}"
+        default_market = self.resolved_default_market()
+        if default_market is not None:
+            return f"{default_market.prefix}_{target}"
         raise self.error(
             node,
             f"Cannot infer the market prefix for feature `{target}`. Reference a market row or pass output_column='interval_TICKER_name'.",
@@ -1226,6 +1767,9 @@ class _Compiler:
         if self.markets:
             market = next(iter(self.markets.values()))
             return f"{market.prefix}_close"
+        default_market = self.resolved_default_market()
+        if default_market is not None:
+            return f"{default_market.prefix}_close"
         for expression in self.features.values():
             match = re.search(r"\(([^()]+)_close(?:_kalman)?\)", expression)
             if match:
@@ -1321,6 +1865,7 @@ def litescript_to_json(
 
 __all__ = [
     "QuantScriptError",
+    "normalize_litescript_source",
     "compile_quant_script",
     "compile_litescript",
     "translate_quant_script",

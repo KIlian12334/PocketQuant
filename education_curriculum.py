@@ -235,6 +235,25 @@ STANDARD_INDICATOR_REFERENCE = {
 
 
 FEATURE_EDUCATION_DETAILS = {
+    "formula": {
+        "description": (
+            "Calculates safe arithmetic between numerical rows independently on "
+            "each candle. LiteScript creates this feature automatically when an "
+            "expression such as an ETH/BTC price ratio feeds another feature."
+        ),
+        "inputs": (
+            "`expression` contains existing numerical columns, constants, "
+            "parentheses, and only `+`, `-`, `*`, or `/`. Arbitrary Python and "
+            "function execution are not allowed."
+        ),
+        "example": (
+            'formula(expression="[(1h_ETH-USD_close) / (1h_BTC-USD_close)]")'
+        ),
+        "output": (
+            "One numerical value per candle. Division by zero or a missing "
+            "input produces no value rather than infinity."
+        ),
+    },
     "linear_transform": {
         "description": (
             "Transforms another numerical column independently on every candle: "
@@ -371,12 +390,13 @@ FEATURE_EDUCATION_DETAILS = {
         "inputs": (
             "`source` is the measured column; `start_event` and `end_event` are "
             "numerical event columns; `operation` is `min` or `max`; "
-            "`maximum_duration` sets the deadline; `event_value` defaults to 0."
+            "`maximum_duration` sets the deadline; `event_value` defaults to 1 "
+            "so it composes directly with `event_pulse`."
         ),
         "example": (
             "event_window_extreme(source=(1h_BTC-USD_low); "
             "start_event=(1h_BTC-USD_break_age); end_event=(1h_BTC-USD_retouch_age); "
-            "operation=min; maximum_duration=20; event_value=0)"
+            "operation=min; maximum_duration=20; event_value=1)"
         ),
         "output": "NaN until a valid end event, then the frozen event-bounded extreme.",
     },
@@ -1860,15 +1880,18 @@ FEATURE_GROUPS = [
         "feature_numeric",
         "Numerical foundations",
         [
-            "true_range", "atr", "linear_transform", "rolling_min", "rolling_max", "rolling_mean",
+            "true_range", "atr", "formula", "linear_transform", "rolling_min", "rolling_max", "rolling_mean",
             "observation_statistic", "rolling_std", "rolling_mad", "rolling_volatility",
             "rolling_percentile", "zscore", "normalized_distance", "change",
         ],
         """
-These functions establish scale, history and relative position. ATR and true range
+These functions establish scale, arithmetic, history and relative position. ATR and true range
 measure movement in price units. Rolling statistics describe the recent sample.
 `normalized_distance` turns `source - reference` into comparable ATR or volatility
 units. `rolling_percentile` and `zscore` describe location relative to history.
+`formula` safely creates a candle-by-candle numerical row from `+`, `-`, `*`, or
+`/`. LiteScript normally inserts it for you, so a named ratio or spread can feed
+any later feature without special syntax.
 
 Typical chain: calculate ATR, calculate a level, then calculate the signed distance
 between price and that level divided by ATR.
@@ -1951,6 +1974,11 @@ direction measurements.
 fit score, point count, age or state. Error, touches and strength measure how the
 observed price relates to the fitted line. Comparisons decide acceptable slope,
 fit and distance.
+
+When a trend-point sequence feeds a fitted line directly, the fitter uses every
+point that was causally known when the sequence became confirmed. Five required
+points therefore means five points, while a structural reset clears the old
+sequence instead of mixing two trends.
 """,
         "What should comparisons use to test whether a line exists at a sensible price?",
         ["The fitted price and fit score", "A hard-coded zero", "The strategy name"],

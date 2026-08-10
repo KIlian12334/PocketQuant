@@ -1,0 +1,13 @@
+**
+!content_automation/
+!content_automation/**
+!backtester_v5.py
+!quant_script.py
+!price_action_features.py
+!portfolio_engine.py
+!feature_system_prompt.py
+!litescript_system_prompt.py
+!litescript_education.py
+!education_curriculum.py
+!research_features.py
+!research_outcomes.py

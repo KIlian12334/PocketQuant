@@ -3,6 +3,7 @@ import copy
 import importlib
 import io
 import json
+import logging
 import os
 import re
 import sys
@@ -48,6 +49,7 @@ from litescript_education import (
     LITESCRIPT_CHAPTERS,
     LITESCRIPT_REFERENCE_ENTRIES,
 )
+from lite_nl_generation import request_litescript
 from quant_script import QuantScriptError, compile_litescript
 from strategy_generation import (
     CAPABILITY_ADVANCED,
@@ -60,6 +62,9 @@ from research_engine import run_research
 from research_explanation import narration_markdown, request_research_explanation
 from research_generation import ResearchSafetyError, request_research
 from research_workflow import run_research_with_repair
+
+
+LOGGER = logging.getLogger("pocketquant.frontend")
 
 
 DEFAULT_PROMPT = (
@@ -79,7 +84,7 @@ USER_ICON_PATH = Path(__file__).resolve().parent / "assets" / "user-icon.png"
 CODE_ICON_PATH = Path(__file__).resolve().parent / "assets" / "code-icon.png"
 AUTH_COMPONENT_PATH = Path(__file__).resolve().parent / "auth_component"
 firebase_auth_component = components.declare_component(
-    "pocketquant_firebase_auth",
+    "pocketquant_firebase_auth_v2",
     path=str(AUTH_COMPONENT_PATH),
 )
 
@@ -672,6 +677,7 @@ def _load_cloud_workspace_once() -> bool:
         return True
     except Exception as exc:
         st.session_state._cloud_persistence_error = str(exc)
+        LOGGER.exception("Cloud workspace restore failed for profile %s", profile_id[:8])
         return False
 
 
@@ -683,7 +689,11 @@ def _autosave_cloud_workspace() -> None:
     try:
         workspace = cloud_persistence.compact_workspace(st.session_state)
         fingerprint = cloud_persistence.workspace_fingerprint(workspace)
-        if fingerprint == st.session_state.get("_cloud_last_saved_fingerprint"):
+        if not cloud_persistence.workspace_save_required(
+            fingerprint,
+            st.session_state.get("_cloud_last_saved_fingerprint"),
+            st.session_state.get("_cloud_persistence_error"),
+        ):
             return
         cloud_persistence.save_workspace(
             profile_id,
@@ -697,6 +707,7 @@ def _autosave_cloud_workspace() -> None:
         st.session_state.pop("_cloud_persistence_error", None)
     except Exception as exc:
         st.session_state._cloud_persistence_error = str(exc)
+        LOGGER.exception("Cloud workspace save failed for profile %s", profile_id[:8])
 
 
 if not _load_cloud_workspace_once():
@@ -965,6 +976,19 @@ st.markdown(
     [data-testid="stTextArea"] textarea:focus {
         border-color: var(--pq-accent) !important;
         box-shadow: 0 0 0 3px rgba(80, 101, 245, 0.10) !important;
+    }
+    [class*="st-key-litescript_source_"] textarea {
+        min-height: 32rem !important;
+        padding: 1rem 1.05rem !important;
+        border: 1px solid #dfe1e5 !important;
+        border-radius: 11px !important;
+        background: #fbfbfc !important;
+        color: #17181b !important;
+        font-family: "SFMono-Regular", Consolas, "Liberation Mono", monospace !important;
+        font-size: 0.88rem !important;
+        line-height: 1.55 !important;
+        tab-size: 4;
+        resize: vertical;
     }
     [data-testid="stExpander"] {
         border: 1px solid var(--pq-line);
@@ -1527,6 +1551,26 @@ def ensure_editor_state():
         st.session_state.pending_nl_chat_message = ""
     if "pending_saved_backtest_restore" not in st.session_state:
         st.session_state.pending_saved_backtest_restore = None
+    if "lite_nl_chats" not in st.session_state:
+        lite_chat_id = f"lite_nl_{int(time.time() * 1000)}"
+        st.session_state.lite_nl_chats = [
+            {
+                "id": lite_chat_id,
+                "title": "New Lite NL chat",
+                "messages": [],
+                "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            }
+        ]
+        st.session_state.active_lite_nl_chat_id = lite_chat_id
+    if "active_lite_nl_chat_id" not in st.session_state:
+        lite_chats = st.session_state.get("lite_nl_chats", [])
+        st.session_state.active_lite_nl_chat_id = (
+            lite_chats[0]["id"] if lite_chats else ""
+        )
+    if "pending_lite_nl_message" not in st.session_state:
+        st.session_state.pending_lite_nl_message = ""
+    if "pending_lite_nl_restore" not in st.session_state:
+        st.session_state.pending_lite_nl_restore = None
     if "research_chats" not in st.session_state:
         research_id = f"research_{int(time.time() * 1000)}"
         st.session_state.research_chats = [
@@ -1870,6 +1914,105 @@ def append_nl_chat_message(
     if role == "user" and (chat.get("title") == "New strategy chat" or not chat.get("title")):
         title = str(content or "").strip().replace("\n", " ")
         chat["title"] = title[:42] + ("..." if len(title) > 42 else "")
+
+
+def _lite_nl_chats() -> list[dict]:
+    chats = st.session_state.get("lite_nl_chats", [])
+    return chats if isinstance(chats, list) else []
+
+
+def _active_lite_nl_chat() -> dict:
+    active_id = st.session_state.get("active_lite_nl_chat_id", "")
+    for chat in _lite_nl_chats():
+        if chat.get("id") == active_id:
+            return chat
+    if _lite_nl_chats():
+        chat = _lite_nl_chats()[0]
+        st.session_state.active_lite_nl_chat_id = chat.get("id", "")
+        return chat
+    chat_id = f"lite_nl_{int(time.time() * 1000)}"
+    chat = {
+        "id": chat_id,
+        "title": "New Lite NL chat",
+        "messages": [],
+        "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+    }
+    st.session_state.lite_nl_chats = [chat]
+    st.session_state.active_lite_nl_chat_id = chat_id
+    return chat
+
+
+def create_lite_nl_chat() -> None:
+    current = _active_lite_nl_chat()
+    if not current.get("messages"):
+        st.session_state.last_backtest_state = None
+        return
+    chat_id = f"lite_nl_{int(time.time() * 1000)}"
+    chat = {
+        "id": chat_id,
+        "title": "New Lite NL chat",
+        "messages": [],
+        "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+    }
+    st.session_state.lite_nl_chats = [chat] + _lite_nl_chats()
+    st.session_state.active_lite_nl_chat_id = chat_id
+    st.session_state.pending_lite_nl_message = ""
+    st.session_state.pending_lite_nl_restore = None
+    st.session_state.last_backtest_state = None
+
+
+def append_lite_nl_message(
+    role: str,
+    content: str,
+    *,
+    litescript: str | None = None,
+    strategy_payload: dict | None = None,
+    backtest_state: dict | None = None,
+) -> None:
+    chat = _active_lite_nl_chat()
+    message = {
+        "role": str(role),
+        "content": str(content or "").strip(),
+        "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+    }
+    if str(litescript or "").strip():
+        message["litescript"] = str(litescript).strip()
+    if isinstance(strategy_payload, dict):
+        message["strategy_json"] = copy.deepcopy(strategy_payload)
+    if isinstance(backtest_state, dict):
+        message["backtest_state"] = copy.deepcopy(backtest_state)
+    chat.setdefault("messages", []).append(message)
+    if role == "user" and chat.get("title") in {None, "", "New Lite NL chat"}:
+        title = str(content or "").strip().replace("\n", " ")
+        chat["title"] = title[:42] + ("..." if len(title) > 42 else "")
+
+
+def build_lite_nl_chat_prompt(current_message: str) -> str:
+    lines = [
+        "Continue this PocketQuant Lite NL strategy conversation.",
+        "Preserve prior rules unless the newest request changes them.",
+        "Return one complete revised LiteScript program for the newest request.",
+        "",
+        "Conversation:",
+    ]
+    for index, message in enumerate(_active_lite_nl_chat().get("messages", []), start=1):
+        content = str(message.get("content", "")).strip()
+        if content:
+            lines.append(f"{index}. {str(message.get('role', 'user')).title()}: {content}")
+        source = str(message.get("litescript", "")).strip()
+        if source:
+            lines.extend(["Previous complete LiteScript:", source])
+    lines.extend(["", "Newest user request:", str(current_message).strip()])
+    return "\n".join(lines).strip()
+
+
+def _queue_lite_nl_prompt(prompt: str) -> None:
+    cleaned = str(prompt or "").strip()
+    if not cleaned:
+        return
+    append_lite_nl_message("user", cleaned)
+    st.session_state.pending_lite_nl_message = cleaned
+    _autosave_cloud_workspace()
 
 
 def _research_chats() -> list[dict]:
@@ -2700,7 +2843,7 @@ def render_strategy_card(item: dict, *, prefix: str, show_deploy: bool = False, 
 
     with st.expander("Show More"):
         st.json(item["strategy"])
-        st.dataframe(item["trades_df"].tail(20), use_container_width=True)
+        _render_safe_dataframe(item["trades_df"].tail(20), show_index=True)
 
 
 def render_strategy_card_grid(
@@ -2881,7 +3024,7 @@ def render_portfolio_workbench():
                     ]
                 )
                 if not member_frame.empty:
-                    st.dataframe(member_frame, use_container_width=True, hide_index=True)
+                    _render_safe_dataframe(member_frame)
 
 
 def run_strategy_backtest(
@@ -4270,11 +4413,10 @@ def render_strategy_editor() -> str:
 
 
 def render_litescript_editor() -> str:
-    """Render the concise source editor without replacing the JSON editor."""
+    """Render the concise source editor without a reconnect-fragile iframe."""
 
     editor_version = st.session_state.litescript_version
-    ace_widget_key = f"litescript_editor_{editor_version}"
-    fallback_widget_key = f"litescript_fallback_{editor_version}"
+    widget_key = f"litescript_source_{editor_version}"
     active_project = _active_litescript_project()
 
     st.markdown("<div class='pq-section-title'>LiteScript</div>", unsafe_allow_html=True)
@@ -4287,7 +4429,7 @@ def render_litescript_editor() -> str:
         if active_project else "LiteScript"
     )
 
-    clear_col, select_col, example_col, settings_col = st.columns(
+    clear_col, select_col, example_col, spacer_col = st.columns(
         [0.15, 0.15, 0.28, 0.42]
     )
     with clear_col:
@@ -4314,87 +4456,34 @@ def render_litescript_editor() -> str:
         ):
             replace_litescript_editor_text(DEFAULT_LITESCRIPT)
             st.rerun()
-    with settings_col:
-        with st.popover("Editor settings"):
-            st.selectbox(
-                "Theme",
-                options=list(EDITOR_THEMES.keys()),
-                key="selected_litescript_editor_theme",
-            )
+    with spacer_col:
+        st.caption("Saved to this project when the editor is applied or a backtest runs.")
 
-    selected_theme = st.session_state.selected_litescript_editor_theme
-    theme_config = EDITOR_THEMES[selected_theme]
-    ace_editor = get_ace_editor()
-    if ace_editor is not None:
-        editor_value = ace_editor(
-            value=st.session_state.litescript_text,
-            language="python",
-            theme=theme_config["ace"],
-            key=ace_widget_key,
-            keybinding="vscode",
-            font_size=14,
-            tab_size=4,
-            show_gutter=True,
-            show_print_margin=False,
-            wrap=True,
-            auto_update=True,
-            min_lines=28,
-            height=520,
+    # streamlit-ace is an iframe component.  When a long calculation or a Cloud
+    # Run reconnect occurs its iframe can remain stale and grey even though the
+    # parent app recovered.  The native widget reconnects with the Streamlit
+    # session and keeps the source editable after a backtest or re-authentication.
+    editor_value = st.text_area(
+        "LiteScript source",
+        value=st.session_state.litescript_text,
+        height=520,
+        key=widget_key,
+        label_visibility="collapsed",
+    )
+    if editor_value != st.session_state.litescript_text:
+        st.session_state.litescript_compiled_strategy = None
+    st.session_state.litescript_text = editor_value
+    if select_all_requested:
+        components.html(
+            """
+            <script>
+            const textareas = window.parent.document.querySelectorAll('[data-testid="stTextArea"] textarea');
+            const textarea = textareas[textareas.length - 1];
+            if (textarea) { textarea.focus(); textarea.select(); }
+            </script>
+            """,
+            height=0,
         )
-        if editor_value is not None:
-            if editor_value != st.session_state.litescript_text:
-                st.session_state.litescript_compiled_strategy = None
-            st.session_state.litescript_text = editor_value
-        if select_all_requested:
-            components.html(
-                """
-                <script>
-                function selectLiteScriptContents() {
-                  const parentDoc = window.parent.document;
-                  const documents = [parentDoc];
-                  parentDoc.querySelectorAll("iframe").forEach((frame) => {
-                    try { if (frame.contentDocument) documents.push(frame.contentDocument); } catch (_) {}
-                  });
-                  const editors = documents.flatMap((doc) => Array.from(doc.querySelectorAll(".ace_editor")));
-                  const aceNode = editors[editors.length - 1];
-                  if (aceNode && aceNode.env && aceNode.env.editor) {
-                    aceNode.env.editor.focus();
-                    aceNode.env.editor.selectAll();
-                    return true;
-                  }
-                  return false;
-                }
-                let attempts = 0;
-                const timer = setInterval(() => {
-                  attempts += 1;
-                  if (selectLiteScriptContents() || attempts >= 20) clearInterval(timer);
-                }, 50);
-                </script>
-                """,
-                height=0,
-            )
-    else:
-        editor_value = st.text_area(
-            "LiteScript source",
-            value=st.session_state.litescript_text,
-            height=520,
-            key=fallback_widget_key,
-            label_visibility="collapsed",
-        )
-        if editor_value != st.session_state.litescript_text:
-            st.session_state.litescript_compiled_strategy = None
-        st.session_state.litescript_text = editor_value
-        if select_all_requested:
-            components.html(
-                """
-                <script>
-                const textareas = window.parent.document.querySelectorAll('[data-testid="stTextArea"] textarea');
-                const textarea = textareas[textareas.length - 1];
-                if (textarea) { textarea.focus(); textarea.select(); }
-                </script>
-                """,
-                height=0,
-            )
 
     _save_active_litescript_project()
     return st.session_state.litescript_text
@@ -4846,15 +4935,15 @@ def _render_research_result(result_state: dict, message_key: str) -> None:
             summary = study.get("summary")
             if isinstance(summary, pd.DataFrame) and not summary.empty:
                 st.markdown("**Statistical summary**")
-                st.dataframe(summary, hide_index=True, use_container_width=True)
+                _render_safe_dataframe(summary)
             survival = study.get("survival")
             if isinstance(survival, pd.DataFrame) and not survival.empty:
                 st.markdown("**Time-to-event survival table**")
-                st.dataframe(survival, hide_index=True, use_container_width=True)
+                _render_safe_dataframe(survival)
             events = study.get("events")
             if isinstance(events, pd.DataFrame) and not events.empty:
                 st.markdown("**Event timestamps and causal context**")
-                st.dataframe(events, hide_index=True, use_container_width=True, height=240)
+                _render_safe_dataframe(events, max_rows=250)
                 st.download_button(
                     "Download events CSV",
                     data=events.to_csv(index=False).encode("utf-8"),
@@ -4865,12 +4954,7 @@ def _render_research_result(result_state: dict, message_key: str) -> None:
             observations = study.get("observations")
             if isinstance(observations, pd.DataFrame) and not observations.empty:
                 st.markdown("**Collected outcomes**")
-                st.dataframe(
-                    observations,
-                    hide_index=True,
-                    use_container_width=True,
-                    height=240,
-                )
+                _render_safe_dataframe(observations, max_rows=250)
                 st.download_button(
                     "Download observations CSV",
                     data=observations.to_csv(index=False).encode("utf-8"),
@@ -4891,7 +4975,7 @@ def _render_research_result(result_state: dict, message_key: str) -> None:
             )
             summary = contrast.get("summary")
             if isinstance(summary, pd.DataFrame) and not summary.empty:
-                st.dataframe(summary, hide_index=True, use_container_width=True)
+                _render_safe_dataframe(summary)
 
 
 def _process_pending_research() -> None:
@@ -5676,25 +5760,7 @@ def render_natural_language_chat_workspace():
     if free_preview:
         tutorial_stage = _render_free_start_guide(chat, usage)
 
-    auto_restore_chats = set(st.session_state.get("_auto_restore_chats", []))
     chat_id = str(chat.get("id", ""))
-    if (
-        chat_id not in auto_restore_chats
-        and not st.session_state.get("pending_nl_chat_message")
-        and not st.session_state.get("pending_saved_backtest_restore")
-    ):
-        latest_saved_summary = next(
-            (
-                message.get("backtest_summary")
-                for message in reversed(messages)
-                if isinstance(message.get("backtest_summary"), dict)
-            ),
-            None,
-        )
-        if isinstance(latest_saved_summary, dict):
-            auto_restore_chats.add(chat_id)
-            st.session_state._auto_restore_chats = sorted(auto_restore_chats)
-            _queue_saved_backtest_restore(latest_saved_summary)
 
     if not free_preview:
         with st.container(key="nl_chat_model_bar"):
@@ -5779,11 +5845,10 @@ def render_natural_language_chat_workspace():
                 if isinstance(message_backtest_state, dict):
                     has_message_backtests = True
                     render_backtest_results(message_backtest_state, chat_mode=True)
-                elif isinstance(saved_backtest_summary, dict):
-                    render_saved_backtest_summary(
-                        saved_backtest_summary,
-                        key=f"{chat_id}_{message_index}",
-                    )
+                # Cloud history already keeps the assistant's result sentence and
+                # exact strategy. Re-running a saved backtest automatically makes
+                # an ordinary reconnect feel like navigation away from the chat.
+                # Full in-memory results stay attached for the active session.
 
         restoring_saved_result = bool(
             st.session_state.get("pending_saved_backtest_restore")
@@ -5847,6 +5912,244 @@ def render_natural_language_chat_workspace():
     return inline_status
 
 
+def _attach_lite_nl_restored_backtest(original_run_id: str, state: dict) -> None:
+    chat = _active_lite_nl_chat()
+    for message in reversed(chat.get("messages", [])):
+        summary = message.get("backtest_summary")
+        if not isinstance(summary, dict):
+            continue
+        if str(summary.get("run_id", "")) != str(original_run_id):
+            continue
+        message["backtest_state"] = copy.deepcopy(state)
+        message.pop("backtest_summary", None)
+        break
+    chat["last_backtest_state"] = copy.deepcopy(state)
+
+
+def _render_lite_nl_saved_summary(summary: dict, *, key: str) -> None:
+    metrics = summary.get("metrics", {}) if isinstance(summary, dict) else {}
+    if not isinstance(metrics, dict):
+        return
+    st.caption("Saved Lite NL backtest")
+    columns = st.columns(3)
+    columns[0].metric(
+        "Return",
+        f"{float(metrics.get('total_return_pct', 0.0)):.2f}%",
+    )
+    columns[1].metric(
+        "Drawdown",
+        f"{float(metrics.get('max_drawdown_pct', 0.0)):.2f}%",
+    )
+    columns[2].metric("Trades", str(int(metrics.get("total_trades", 0))))
+    if st.button(
+        "Restore full result and Chart Suite",
+        key=f"restore_lite_nl_{key}",
+        type="primary",
+        use_container_width=True,
+    ):
+        st.session_state.pending_lite_nl_restore = {
+            "run_id": str(summary.get("run_id", "saved")),
+            "summary": copy.deepcopy(summary),
+        }
+        st.rerun()
+
+
+def render_lite_nl_workspace() -> None:
+    """Generate LiteScript in chat, then use the unchanged deterministic engine."""
+
+    chat = _active_lite_nl_chat()
+    pending_message = str(st.session_state.get("pending_lite_nl_message", "")).strip()
+    restore_request = st.session_state.get("pending_lite_nl_restore")
+    request_running = bool(pending_message or restore_request)
+
+    st.markdown("<div class='pq-section-title'>Lite NL</div>", unsafe_allow_html=True)
+    st.markdown(
+        "<div class='pq-section-subtitle'>Describe a strategy, receive readable LiteScript, and run it through the same deterministic backtester.</div>",
+        unsafe_allow_html=True,
+    )
+    with st.container(key="lite_nl_model_bar"):
+        model_col, data_col = st.columns(2, gap="small")
+        with model_col:
+            with st.popover("Model settings", use_container_width=True):
+                selected_model = st.selectbox(
+                    "Model",
+                    options=list(LLM_MODEL_OPTIONS.keys()),
+                    key="selected_llm_model",
+                )
+                st.caption(LLM_MODEL_OPTIONS[selected_model])
+                selected_effort = st.selectbox(
+                    "Reasoning",
+                    options=list(REASONING_EFFORT_OPTIONS.keys()),
+                    key="selected_reasoning_effort",
+                )
+                st.caption(REASONING_EFFORT_OPTIONS[selected_effort])
+        with data_col:
+            with st.popover("Data & calibration", use_container_width=True):
+                render_evaluation_controls("lite_nl")
+
+    with st.container(key=f"lite_nl_history_{chat['id']}", border=False):
+        messages = chat.get("messages", [])
+        if not messages:
+            with st.chat_message("assistant", avatar=ai_chat_avatar()):
+                st.markdown(
+                    "Describe any neutral historical strategy rule. I will write the "
+                    "complete LiteScript first; PocketQuant then compiles and tests that "
+                    "exact source without asking the model to simulate anything."
+                )
+        for index, message in enumerate(messages):
+            role = "assistant" if message.get("role") == "assistant" else "user"
+            avatar = ai_chat_avatar() if role == "assistant" else user_chat_avatar()
+            with st.chat_message(role, avatar=avatar):
+                content = str(message.get("content", "")).strip()
+                if content:
+                    st.markdown(content)
+                source = str(message.get("litescript", "")).strip()
+                if source:
+                    with st.expander("View LiteScript", expanded=False):
+                        st.code(source, language="python")
+                        if st.button(
+                            "Open in LiteScript editor",
+                            key=f"lite_nl_open_source_{chat['id']}_{index}",
+                            use_container_width=True,
+                        ):
+                            replace_litescript_editor_text(source)
+                            st.session_state.pending_workspace_mode = "LiteScript"
+                            st.rerun()
+                backtest_state = message.get("backtest_state")
+                if isinstance(backtest_state, dict):
+                    render_backtest_results(backtest_state, chat_mode=True)
+                # Compact cloud summaries are intentionally silent here. The
+                # conversation remains readable without inserting restore cards
+                # or triggering a second backtest after a reconnect.
+
+        if request_running:
+            with st.chat_message("assistant", avatar=ai_chat_avatar()):
+                st.markdown(
+                    "<div class='pq-chat-working'><span class='pq-chat-working-pulse'></span>"
+                    "<div><strong>PocketQuant is preparing LiteScript</strong>"
+                    "<span>The source is compiler-checked before historical data is simulated.</span>"
+                    "</div></div>",
+                    unsafe_allow_html=True,
+                )
+
+    if not request_running:
+        prompt = st.chat_input(
+            "Describe a strategy or ask for a change",
+            key=f"lite_nl_input_{chat['id']}",
+        )
+        if prompt:
+            _queue_lite_nl_prompt(prompt)
+            st.rerun()
+        return
+
+    status = st.status(
+        "Restoring deterministic result…" if restore_request else "Writing LiteScript…",
+        expanded=True,
+    )
+    generated: dict | None = None
+    try:
+        backtester = load_backtester_module()
+        if isinstance(restore_request, dict):
+            summary = restore_request.get("summary", {})
+            strategy = summary.get("strategy") if isinstance(summary, dict) else None
+            if not isinstance(strategy, dict):
+                raise ValueError("The saved Lite NL result has no restorable strategy.")
+            source = ""
+            generated = {
+                "litescript": source,
+                "generated_strategy_json": copy.deepcopy(strategy),
+            }
+            saved_evaluation = summary.get("evaluation", {})
+            evaluation_config = normalize_evaluation_config(
+                calibration_enabled=bool(saved_evaluation.get("calibration_enabled", True)),
+                calibration_percent=int(saved_evaluation.get("calibration_percent", DEFAULT_CALIBRATION_PERCENT)),
+                test_window=(
+                    int(saved_evaluation.get("test_start_percent", 1)),
+                    int(saved_evaluation.get("test_end_percent", 100)),
+                ),
+            )
+        else:
+            status.write("Translating the conversation into complete LiteScript.")
+            generated = request_litescript(
+                backtester,
+                build_lite_nl_chat_prompt(pending_message),
+                st.session_state.selected_llm_model,
+                st.session_state.selected_reasoning_effort,
+            )
+            source = generated["litescript"]
+            strategy = generated["generated_strategy_json"]
+            evaluation_config = current_evaluation_config()
+
+        status.write("Running the compiler output through the existing backtester.")
+        result = run_strategy_backtest(
+            backtester,
+            strategy,
+            evaluation_config=evaluation_config,
+            market_data_fetcher=market_data_router.market_data_fetcher_for_access_tier(
+                backtester,
+                _current_access_tier(),
+            ),
+        )
+        run_id = (
+            str(restore_request.get("run_id", "saved"))
+            if isinstance(restore_request, dict)
+            else str(int(time.time() * 1000))
+        )
+        persist_backtest_state(run_id=run_id, input_mode="Lite NL", **result)
+        full_state = copy.deepcopy(st.session_state.last_backtest_state)
+        metrics = result["metrics"]
+        assistant_text = (
+            "LiteScript compiled and the historical simulation completed: "
+            f"return {float(metrics['total_return_pct']):.2f}%, drawdown "
+            f"{float(metrics['max_drawdown_pct']):.2f}%, trades "
+            f"{int(metrics['total_trades'])}."
+        )
+        if isinstance(restore_request, dict):
+            _attach_lite_nl_restored_backtest(run_id, full_state)
+        else:
+            append_lite_nl_message(
+                "assistant",
+                assistant_text,
+                litescript=source,
+                strategy_payload=result["strategy"],
+                backtest_state=full_state,
+            )
+            chat["last_backtest_state"] = full_state
+        st.session_state.pending_lite_nl_message = ""
+        st.session_state.pending_lite_nl_restore = None
+        status.update(label="LiteScript backtest completed.", state="complete")
+        _autosave_cloud_workspace()
+        st.rerun()
+    except InvestmentAdviceSafetyError as exc:
+        append_lite_nl_message("assistant", str(exc))
+        st.session_state.pending_lite_nl_message = ""
+        st.session_state.pending_lite_nl_restore = None
+        status.update(label="Request blocked.", state="error")
+        _autosave_cloud_workspace()
+        st.rerun()
+    except Exception as exc:
+        source = (
+            str(generated.get("litescript", ""))
+            if isinstance(generated, dict)
+            else str(getattr(exc, "litescript", ""))
+        )
+        append_lite_nl_message(
+            "assistant",
+            build_strategy_failure_message([str(exc)]),
+            litescript=source or None,
+            strategy_payload=(
+                generated.get("generated_strategy_json")
+                if isinstance(generated, dict)
+                else None
+            ),
+        )
+        st.session_state.pending_lite_nl_message = ""
+        st.session_state.pending_lite_nl_restore = None
+        status.update(label="Lite NL backtest failed.", state="error")
+        _autosave_cloud_workspace()
+        st.rerun()
+
+
 def render_result_review_panel(run_id: str) -> bool:
     with st.container(border=True):
         st.subheader("Review And Rerun")
@@ -5895,6 +6198,72 @@ def _download_dataframe_button(df: pd.DataFrame, label: str, filename: str, key:
         use_container_width=True,
         key=key,
     )
+
+
+def _render_safe_dataframe(
+    df: pd.DataFrame,
+    *,
+    max_rows: int = 250,
+    tail: bool = False,
+    show_index: bool = False,
+) -> None:
+    """Render a bounded HTML table without Streamlit's PyArrow conversion.
+
+    Backtest results can contain mixed pandas/numpy values.  In production the
+    native Arrow conversion used by ``st.dataframe`` has repeatedly segfaulted,
+    terminating the whole Streamlit process and therefore its authenticated
+    browser sessions.  HTML serialization is slower for huge tables, so the UI
+    deliberately shows a bounded preview while CSV export retains every row.
+    """
+
+    if not isinstance(df, pd.DataFrame) or df.empty:
+        st.caption("No rows available.")
+        return
+
+    row_limit = max(1, int(max_rows))
+    original_rows = len(df)
+    preview = df.tail(row_limit) if tail else df.head(row_limit)
+    html_table = preview.to_html(
+        index=show_index,
+        escape=True,
+        border=0,
+        classes=["pq-safe-dataframe"],
+        na_rep="—",
+    )
+    st.markdown(
+        """
+        <style>
+        .pq-safe-dataframe-shell {
+            width: 100%; overflow: auto; border: 1px solid #e4e5e8;
+            border-radius: 10px; background: #fff;
+        }
+        table.pq-safe-dataframe {
+            width: 100%; border-collapse: collapse; font-size: .78rem;
+            white-space: nowrap; color: #202228;
+        }
+        table.pq-safe-dataframe th {
+            position: sticky; top: 0; z-index: 1; background: #f7f7f8;
+            color: #656870; font-weight: 650; text-align: left;
+        }
+        table.pq-safe-dataframe th, table.pq-safe-dataframe td {
+            padding: .48rem .62rem; border-bottom: 1px solid #ececef;
+            vertical-align: top;
+        }
+        table.pq-safe-dataframe tbody tr:last-child td { border-bottom: 0; }
+        table.pq-safe-dataframe tbody tr:hover { background: #fafafe; }
+        </style>
+        <div class="pq-safe-dataframe-shell">
+        """
+        + html_table
+        + "</div>",
+        unsafe_allow_html=True,
+    )
+    if original_rows > len(preview):
+        position = "latest" if tail else "first"
+        st.caption(
+            f"Showing the {position} {len(preview):,} of {original_rows:,} rows. "
+            "CSV export contains the complete table."
+        )
 
 
 def build_signal_diagnostics(all_data_df: pd.DataFrame, trades_df: pd.DataFrame) -> dict:
@@ -6042,6 +6411,31 @@ def build_evaluation_summary_frame(evaluation: dict) -> pd.DataFrame:
     )
 
 
+def render_evaluation_summary(evaluation: dict) -> None:
+    """Render the three evaluation stages without Arrow serialization.
+
+    This summary is always shown after a chat backtest.  Passing its mixed
+    timestamp/text dataframe through ``st.dataframe`` invoked PyArrow in the
+    Streamlit process and could crash the entire native runtime, destroying the
+    authenticated session.  The information is small and reads better as cards.
+    """
+
+    summary = build_evaluation_summary_frame(evaluation)
+    cards = st.columns(len(summary), gap="small")
+    for card, (_, row) in zip(cards, summary.iterrows()):
+        with card:
+            with st.container(border=True):
+                st.caption(str(row["Stage"]).upper())
+                st.metric("Rows", f"{int(row['Rows']):,}")
+                st.write(str(row["Range"]))
+                start = row.get("Start")
+                end = row.get("End")
+                start_text = "—" if pd.isna(start) else str(start)
+                end_text = "—" if pd.isna(end) else str(end)
+                st.caption(f"{start_text} → {end_text}")
+                st.caption(str(row["Execution"]))
+
+
 def render_backtest_results(backtest_state: dict, *, chat_mode: bool = False):
     if not backtest_state:
         return
@@ -6058,7 +6452,13 @@ def render_backtest_results(backtest_state: dict, *, chat_mode: bool = False):
     window_evaluation = evaluation.get("headline_period") == "selected_test_window"
     headline_label = "Selected test window" if window_evaluation else "Full history"
     run_id = str(backtest_state.get("run_id", "latest"))
-    source_mode = "Natural Language" if input_mode == "Natural Language" else "Quant Script"
+    source_mode = (
+        "Natural Language"
+        if input_mode == "Natural Language"
+        else "Lite NL"
+        if input_mode == "Lite NL"
+        else "Quant Script"
+    )
     backtester = load_backtester_module()
     signal_diagnostics = build_signal_diagnostics(all_data_df, trades_df)
 
@@ -6194,11 +6594,7 @@ def render_backtest_results(backtest_state: dict, *, chat_mode: bool = False):
                 "LLM or hidden predictive model."
             )
         )
-        st.dataframe(
-            build_evaluation_summary_frame(evaluation),
-            use_container_width=True,
-            hide_index=True,
-        )
+        render_evaluation_summary(evaluation)
 
     preview_header_col, suite_button_col = st.columns([0.72, 0.28], vertical_alignment="center")
     with preview_header_col:
@@ -6255,7 +6651,7 @@ def render_backtest_results(backtest_state: dict, *, chat_mode: bool = False):
                             for name, details in books.items()
                         ]
                     )
-                    st.dataframe(book_frame, use_container_width=True, hide_index=True)
+                    _render_safe_dataframe(book_frame)
                 groups = portfolio_state.get("groups", {})
                 if groups:
                     group_frame = pd.DataFrame(
@@ -6271,7 +6667,7 @@ def render_backtest_results(backtest_state: dict, *, chat_mode: bool = False):
                             for name, details in groups.items()
                         ]
                     )
-                    st.dataframe(group_frame, use_container_width=True, hide_index=True)
+                    _render_safe_dataframe(group_frame)
                 orders = portfolio_state.get("orders", [])
                 if orders:
                     order_frame = pd.DataFrame(orders)
@@ -6280,20 +6676,16 @@ def render_backtest_results(backtest_state: dict, *, chat_mode: bool = False):
                         "status", "submitted_i", "fill_i", "limit_price", "fill_price",
                         "filled_qty", "notional", "target_fraction",
                     ]
-                    st.dataframe(
+                    _render_safe_dataframe(
                         order_frame[
                             [column for column in preferred_columns if column in order_frame.columns]
                         ],
-                        use_container_width=True,
-                        hide_index=True,
+                        max_rows=300,
+                        tail=True,
                     )
 
         with st.expander("Signal Diagnostics", expanded=True if int(metrics["total_trades"]) == 0 else False):
-            st.dataframe(
-                pd.DataFrame([signal_diagnostics]),
-                use_container_width=True,
-                hide_index=True,
-            )
+            _render_safe_dataframe(pd.DataFrame([signal_diagnostics]))
 
         with st.expander("Export CSV Files", expanded=False):
             c1, c2, c3 = st.columns(3)
@@ -6308,7 +6700,7 @@ def render_backtest_results(backtest_state: dict, *, chat_mode: bool = False):
             if trades_df.empty:
                 st.info("No closed trades were generated.")
             else:
-                st.dataframe(trades_df, use_container_width=True)
+                _render_safe_dataframe(trades_df, max_rows=300, tail=True, show_index=True)
 
         with st.expander("Drawdown Chart", expanded=False):
             st.plotly_chart(
@@ -6318,10 +6710,10 @@ def render_backtest_results(backtest_state: dict, *, chat_mode: bool = False):
             )
 
         with st.expander("Comparison Table", expanded=False):
-            st.dataframe(results_df, use_container_width=True)
+            _render_safe_dataframe(results_df, max_rows=300, tail=True, show_index=True)
 
         with st.expander("Equity Curve Data", expanded=False):
-            st.dataframe(curve_df, use_container_width=True)
+            _render_safe_dataframe(curve_df, max_rows=300, tail=True, show_index=True)
 
         with st.expander("Strategy Card", expanded=False):
             render_strategy_card(
@@ -6472,43 +6864,35 @@ def render_live_strategy_widget(deployment: dict):
                     {"name": "last_trade_time", "value": coinbase_live.format_iso_timestamp(snapshot.get("last_trade_time"))},
                 ]
             )
-            st.dataframe(signal_frame, use_container_width=True, hide_index=True)
+            _render_safe_dataframe(signal_frame)
         with summary_right:
             open_trade_frame = pd.DataFrame(final_state.get("open_trades", []))
             if open_trade_frame.empty:
                 st.info("No paper trades are currently open.")
             else:
-                st.dataframe(open_trade_frame, use_container_width=True)
+                _render_safe_dataframe(open_trade_frame, max_rows=100, tail=True)
 
         book_left, book_right = st.columns(2, gap="large")
         with book_left:
             st.caption("Bids")
-            st.dataframe(
-                build_order_book_frame(order_book.get("bids", [])),
-                use_container_width=True,
-                hide_index=True,
-            )
+            _render_safe_dataframe(build_order_book_frame(order_book.get("bids", [])))
         with book_right:
             st.caption("Asks")
-            st.dataframe(
-                build_order_book_frame(order_book.get("asks", [])),
-                use_container_width=True,
-                hide_index=True,
-            )
+            _render_safe_dataframe(build_order_book_frame(order_book.get("asks", [])))
 
         st.markdown("**Closed Trades**")
         if trades_df.empty:
             st.info("No paper trades have closed in the current live window.")
         else:
-            st.dataframe(trades_df.tail(30), use_container_width=True)
+            _render_safe_dataframe(trades_df.tail(30), show_index=True)
 
         if not results_df.empty:
             st.markdown("**Backtest Rule Table**")
-            st.dataframe(results_df, use_container_width=True)
+            _render_safe_dataframe(results_df, max_rows=250, tail=True, show_index=True)
 
         if not all_data_df.empty:
             st.markdown("**Latest Market Data**")
-            st.dataframe(all_data_df.tail(50), use_container_width=True)
+            _render_safe_dataframe(all_data_df.tail(50), show_index=True)
 
 
 @st.fragment(run_every="1s")
@@ -6650,7 +7034,7 @@ def render_live_asset_chart(product_id: str, deployments: list[dict], index: int
         if history.empty:
             st.caption("No historical signals in the current live window.")
         else:
-            st.dataframe(history, use_container_width=True, hide_index=True)
+            _render_safe_dataframe(history, max_rows=100, tail=True)
 
 
 def render_integrated_live_terminal():
@@ -7188,6 +7572,106 @@ def _litescript_education_completed_ids() -> set[str]:
     return set(st.session_state.get("litescript_education_completed_ids", []))
 
 
+def _render_litescript_reference_catalogue(query: str = "") -> None:
+    """Render the complete reference; search narrows it but is never required."""
+
+    normalized_query = str(query or "").strip().casefold()
+    entries = list(LITESCRIPT_REFERENCE_ENTRIES)
+    if normalized_query:
+        query_tokens = normalized_query.split()
+        entries = [
+            entry for entry in entries
+            if all(
+                token in " ".join(str(value) for value in entry.values()).casefold()
+                for token in query_tokens
+            )
+        ]
+    else:
+        scopes = {
+            "Features and indicators": {
+                "Advanced feature", "Indicator", "OHLCV", "Expression",
+                "Condition", "Condition modifier", "History",
+            },
+            "Portfolio and runtime": {
+                "Portfolio state", "Runtime field", "Portfolio", "Order size",
+                "Active action",
+            },
+            "Strategy language": {
+                "Language", "Market", "Action", "Configuration", "Risk",
+                "Compatibility",
+            },
+            "Everything": None,
+        }
+        selected_scope = st.selectbox(
+            "Reference section",
+            list(scopes),
+            key="litescript_reference_scope",
+            help="Every supported LiteScript surface is available here. Search is optional.",
+        )
+        accepted_kinds = scopes[selected_scope]
+        if accepted_kinds is not None:
+            entries = [entry for entry in entries if entry.get("kind") in accepted_kinds]
+
+    feature_total = sum(
+        entry.get("kind") == "Advanced feature"
+        for entry in LITESCRIPT_REFERENCE_ENTRIES
+    )
+    indicator_total = sum(
+        entry.get("kind") == "Indicator"
+        for entry in LITESCRIPT_REFERENCE_ENTRIES
+    )
+    st.markdown("## Complete LiteScript reference")
+    st.caption(
+        f"{feature_total} advanced features and {indicator_total} indicators are documented. "
+        "Browse the names below or use search to narrow the same complete catalogue."
+    )
+
+    if not entries:
+        st.info(
+            "No LiteScript statement, indicator, feature, runtime field, or portfolio "
+            "function matches this search. Clear search to browse everything."
+        )
+        return
+
+    available_categories = list(
+        dict.fromkeys(str(entry.get("category") or entry["kind"]) for entry in entries)
+    )
+    preferred_categories = [
+        "Candle measurements", "Rolling statistics", "Movement and distance",
+        "Pivots and swings", "Trendlines and channels", "Levels and ranges",
+        "Events and memory", "Gaps", "Indicator", "OHLCV", "Expression",
+        "Condition", "Condition modifier", "History",
+    ]
+    category_order = [
+        category for category in preferred_categories if category in available_categories
+    ] + [
+        category for category in available_categories if category not in preferred_categories
+    ]
+    for category in category_order:
+        category_entries = sorted(
+            (
+                entry for entry in entries
+                if str(entry.get("category") or entry["kind"]) == category
+            ),
+            key=lambda entry: str(entry["name"]).casefold(),
+        )
+        st.markdown(f"### {category} · {len(category_entries)}")
+        for entry in category_entries:
+            summary = f"{entry['name']} — {entry['description']}"
+            with st.expander(summary, expanded=False):
+                st.caption(str(entry["kind"]).upper())
+                st.markdown("**Syntax**")
+                st.code(str(entry["signature"]), language="python")
+                st.markdown("**What it does**")
+                st.write(str(entry["description"]))
+                st.markdown("**How to use it**")
+                st.markdown(str(entry["usage"]))
+                example = str(entry.get("example") or "").strip()
+                if example:
+                    st.markdown("**Example**")
+                    st.code(example, language="python")
+
+
 def render_litescript_academy() -> None:
     """Render the independent W3-style LiteScript course and reference."""
 
@@ -7236,38 +7720,9 @@ def render_litescript_academy() -> None:
     reference_query = str(
         st.session_state.get("litescript_reference_query", "")
     ).strip()
-    if reference_query:
-        query_tokens = reference_query.casefold().split()
-        matches = [
-            entry for entry in LITESCRIPT_REFERENCE_ENTRIES
-            if all(
-                token in " ".join(str(value) for value in entry.values()).casefold()
-                for token in query_tokens
-            )
-        ]
+    if reference_query or chapter["id"] == "reference_guide":
         with st.container(border=True):
-            st.subheader("LiteScript reference")
-            if matches:
-                options = {
-                    f"{entry['name']} — {entry['kind']}": entry
-                    for entry in matches
-                }
-                selected_label = st.selectbox(
-                    "Matching language and engine functions",
-                    list(options),
-                    key="litescript_reference_match",
-                )
-                selected = options[selected_label]
-                st.caption(str(selected["kind"]).upper())
-                st.markdown(f"### `{selected['name']}`")
-                st.code(str(selected["signature"]), language="python")
-                st.write(selected["description"])
-                st.markdown(str(selected["usage"]))
-            else:
-                st.info(
-                    "No LiteScript statement, indicator, advanced feature, runtime "
-                    "field, or portfolio function matches this search."
-                )
+            _render_litescript_reference_catalogue(reference_query)
 
     with st.container(border=True):
         st.caption(
@@ -7423,6 +7878,14 @@ with st.sidebar:
         ).strip()
         if persistence_error:
             st.warning("Cloud save is temporarily unavailable.")
+            if st.button(
+                "Retry cloud save",
+                key="retry_cloud_workspace_save",
+                use_container_width=True,
+            ):
+                _autosave_cloud_workspace()
+                if not st.session_state.get("_cloud_persistence_error"):
+                    st.rerun()
         else:
             saved_at = st.session_state.get("_cloud_last_saved_at")
             st.caption(f"Saved to Google Cloud{f' · {saved_at}' if saved_at else ''}")
@@ -7550,13 +8013,50 @@ with st.sidebar:
                 for education_chapter in EDUCATION_CHAPTERS:
                     st.session_state.pop(f"education_feedback_{education_chapter['id']}", None)
                 st.rerun()
+    elif app_mode == "Lite NL":
+        st.markdown("## Lite NL Chats")
+        if st.button(
+            "New Chat",
+            key="lite_nl_new_chat",
+            type="primary",
+            use_container_width=True,
+        ):
+            create_lite_nl_chat()
+            st.rerun()
+        for lite_chat in _lite_nl_chats():
+            if not lite_chat.get("messages"):
+                continue
+            lite_chat_id = str(lite_chat.get("id", ""))
+            is_active = lite_chat_id == st.session_state.get("active_lite_nl_chat_id")
+            if st.button(
+                str(lite_chat.get("title") or "Untitled Lite NL chat"),
+                key=f"select_lite_nl_chat_{lite_chat_id}",
+                type="primary" if is_active else "secondary",
+                use_container_width=True,
+            ):
+                st.session_state.active_lite_nl_chat_id = lite_chat_id
+                st.session_state.last_backtest_state = lite_chat.get("last_backtest_state")
+                st.rerun()
+        st.caption(
+            "The model writes readable LiteScript. The existing compiler and "
+            "backtester remain the only execution path."
+        )
     elif app_mode == "LiteScript Academy":
         st.markdown("## LiteScript Academy")
         st.text_input(
-            "Search the complete LiteScript reference",
+            "Filter the LiteScript reference (optional)",
             key="litescript_reference_query",
             placeholder="cross, trendline, event count, order group...",
         )
+        if st.button(
+            "Browse every LiteScript feature",
+            key="litescript_browse_complete_reference",
+            use_container_width=True,
+        ):
+            st.session_state.litescript_reference_query = ""
+            st.session_state.litescript_education_chapter_id = "reference_guide"
+            st.session_state.litescript_education_scroll_to_top = True
+            st.rerun()
         lite_completed = _litescript_education_completed_ids()
         st.progress(
             len(lite_completed) / len(LITESCRIPT_CHAPTERS),
@@ -7774,6 +8274,9 @@ with st.sidebar:
         if chat_history:
             st.caption("Select a chat to continue refining it.")
         user_prompt = st.session_state.user_prompt_text
+    elif app_mode == "Lite NL":
+        user_prompt = ""
+        strategy_json_text = ""
     elif app_mode == "Research":
         user_prompt = ""
         strategy_json_text = ""
@@ -7853,6 +8356,8 @@ elif app_mode == "LiteScript":
         render_litescript_compiler_panel(st.session_state.litescript_text)
 elif app_mode == "Natural Language":
     nl_inline_status = render_natural_language_chat_workspace()
+elif app_mode == "Lite NL":
+    render_lite_nl_workspace()
 elif app_mode == "Research":
     render_research_workspace()
 elif app_mode == "Education":

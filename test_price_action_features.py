@@ -107,6 +107,52 @@ class PriceActionFeatureTests(unittest.TestCase):
         self.assertEqual(float(result["frozen_low"].iloc[5]), 8.0)
         self.assertTrue((result["frozen_low"].iloc[5:] == 8.0).all())
 
+    def test_formula_supports_only_safe_row_arithmetic(self):
+        frame = self.frame.iloc[:5].copy()
+        frame["left"] = [2, 4, 6, 8, 10]
+        frame["right"] = [1, 2, 3, 4, 5]
+        result = paf.compile_features(
+            frame,
+            {
+                "ratio": "formula(expression=\"[(left) / (right)]\")",
+                "combined": "formula(expression=\"[((ratio) + 2) * 3]\")",
+            },
+        )
+        np.testing.assert_allclose(result["ratio"], [2, 2, 2, 2, 2])
+        np.testing.assert_allclose(result["combined"], [12, 12, 12, 12, 12])
+
+        with self.assertRaisesRegex(ValueError, "failed in `formula`"):
+            paf.compile_features(
+                frame,
+                {"unsafe": "formula(expression=\"__import__('os')\")"},
+            )
+
+    def test_old_compiled_feature_arithmetic_is_accepted_as_numerical_input(self):
+        frame = self.frame.iloc[:80].copy()
+        frame["eth_close"] = np.linspace(2_000.0, 3_000.0, len(frame))
+        frame["btc_close"] = (
+            np.linspace(40_000.0, 50_000.0, len(frame))
+            + np.sin(np.arange(len(frame)) / 4) * 1_000
+        )
+        result = paf.compile_features(
+            frame,
+            {
+                "z": (
+                    "zscore(source=[(eth_close) / (btc_close)]; lookback=20)"
+                )
+            },
+        )
+
+        expected_ratio = frame["eth_close"] / frame["btc_close"]
+        expected = (
+            expected_ratio - expected_ratio.rolling(20, min_periods=20).mean()
+        ) / expected_ratio.rolling(20, min_periods=20).std(ddof=0)
+        np.testing.assert_allclose(
+            result["z"].to_numpy(),
+            expected.to_numpy(),
+            equal_nan=True,
+        )
+
     def test_event_window_extreme_expires_without_an_end_event(self):
         frame = self.frame.iloc[:8].copy()
         frame["start_age"] = [np.nan, 0, 1, 2, 3, 4, 5, 6]
@@ -120,6 +166,64 @@ class PriceActionFeatureTests(unittest.TestCase):
         }
         result = paf.compile_features(frame, features)
         self.assertTrue(result["expired"].isna().all())
+
+    def test_event_window_extreme_matches_event_pulse_value_by_default(self):
+        frame = self.frame.iloc[:8].copy()
+        frame["start_pulse"] = [np.nan, 1, np.nan, np.nan, np.nan, np.nan, np.nan, np.nan]
+        frame["end_pulse"] = [np.nan, np.nan, np.nan, np.nan, 1, np.nan, np.nan, np.nan]
+        frame["source"] = [50, 40, 12, 8, 2, 7, 6, 5]
+        features = {
+            "frozen": (
+                "event_window_extreme(source=(source); start_event=(start_pulse); "
+                "end_event=(end_pulse); operation=min; maximum_duration=5)"
+            )
+        }
+
+        result = paf.compile_features(frame, features)
+
+        self.assertEqual(float(result["frozen"].iloc[4]), 8.0)
+        self.assertTrue((result["frozen"].iloc[4:] == 8.0).all())
+
+    def test_trendline_uses_all_causally_known_points_at_exact_confirmation_count(self):
+        frame = self.frame.iloc[:14].copy()
+        frame["pivots"] = np.nan
+        frame.loc[frame.index[[1, 3, 5, 7, 9]], "pivots"] = [10, 11, 12, 13, 14]
+        features = {
+            "higher_lows": (
+                "trend_points(points=(pivots); direction=up; min_points=5; "
+                "min_trend_duration=8; max_trend_duration=100; min_total_movement=0)"
+            ),
+            "support": (
+                "fit_trendline(points=(higher_lows); method=linear_regression; "
+                "min_points=5; max_points=5; max_age=100; output=price)"
+            ),
+        }
+
+        result = paf.compile_features(frame, features)
+
+        self.assertTrue(result["support"].iloc[:9].isna().all())
+        self.assertAlmostEqual(float(result["support"].iloc[9]), 14.0)
+
+    def test_trendline_forgets_prior_sequence_when_structural_trend_resets(self):
+        frame = self.frame.iloc[:22].copy()
+        frame["pivots"] = np.nan
+        pivot_indices = [1, 3, 5, 7, 9, 11, 13, 15, 17, 19]
+        frame.loc[frame.index[pivot_indices], "pivots"] = [10, 11, 12, 13, 14, 8, 9, 10, 11, 12]
+        features = {
+            "higher_lows": (
+                "trend_points(points=(pivots); direction=up; min_points=5; "
+                "min_trend_duration=8; max_trend_duration=100; min_total_movement=0)"
+            ),
+            "support": (
+                "fit_trendline(points=(higher_lows); method=linear_regression; "
+                "min_points=5; max_points=5; max_age=100; output=price)"
+            ),
+        }
+
+        result = paf.compile_features(frame, features)
+
+        self.assertTrue(result["support"].iloc[11:19].isna().all())
+        self.assertAlmostEqual(float(result["support"].iloc[19]), 12.0)
 
     def test_event_projection_freezes_value_and_slope(self):
         frame = self.frame.iloc[:7].copy()

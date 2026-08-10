@@ -76,6 +76,16 @@ def test_every_advanced_feature_lookup_explains_its_inputs():
     assert "cluster_points/" not in support["signature"]
 
 
+def test_every_advanced_feature_is_browsable_by_category_with_an_example():
+    feature_entries = [
+        entry for entry in LITESCRIPT_REFERENCE_ENTRIES
+        if entry["kind"] == "Advanced feature"
+    ]
+    assert len(feature_entries) == len(FEATURE_REGISTRY)
+    assert all(entry["category"] != "Other features" for entry in feature_entries)
+    assert all(str(entry.get("example", "")).strip() for entry in feature_entries)
+
+
 def test_indicator_lookup_explains_calculation_inputs_and_output():
     by_name = {
         entry["name"]: entry for entry in LITESCRIPT_REFERENCE_ENTRIES

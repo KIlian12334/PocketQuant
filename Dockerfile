@@ -2,6 +2,16 @@ FROM python:3.11-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1
 ENV PYTHONUNBUFFERED=1
+ENV PYTHONFAULTHANDLER=1
+# Cloud Run gives this container one CPU while numerical libraries otherwise
+# create a large native thread pool for every concurrent Streamlit session.
+# Keeping each pool single-threaded prevents thread exhaustion and makes
+# concurrent backtests predictable without requiring warm instances.
+ENV OMP_NUM_THREADS=1
+ENV OPENBLAS_NUM_THREADS=1
+ENV MKL_NUM_THREADS=1
+ENV NUMEXPR_NUM_THREADS=1
+ENV BLIS_NUM_THREADS=1
 ENV PORT=8080
 
 WORKDIR /app
@@ -19,4 +29,4 @@ COPY auth_component ./auth_component
 
 EXPOSE 8080
 
-CMD ["sh", "-c", "streamlit run frontend.py --server.port=${PORT} --server.address=0.0.0.0 --server.headless=true"]
+CMD ["sh", "-c", "streamlit run frontend.py --server.port=${PORT} --server.address=0.0.0.0 --server.headless=true --server.fileWatcherType=none"]

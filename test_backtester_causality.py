@@ -15,6 +15,20 @@ class BacktesterCausalityTests(unittest.TestCase):
             "risk_management": {"stop_loss_pct": 10, "take_profit_pct": 100},
         }
 
+    def test_market_datetime_normalization_makes_mixed_indexes_join_safe(self):
+        aware = pd.date_range("2025-01-01", periods=2, freq="h", tz="Europe/Berlin")
+        naive = pd.date_range("2025-01-01", periods=2, freq="h")
+
+        normalized_aware = bt._normalize_market_datetime_index(aware)
+        normalized_naive = bt._normalize_market_datetime_index(naive)
+
+        self.assertIsNone(normalized_aware.tz)
+        self.assertIsNone(normalized_naive.tz)
+        left = pd.DataFrame({"left": [1, 2]}, index=normalized_aware)
+        right = pd.DataFrame({"right": [3, 4]}, index=normalized_naive)
+        joined = left.join(right, how="outer")
+        self.assertFalse(joined.empty)
+
     def test_signals_fill_on_following_bar_open(self):
         index = pd.date_range("2025-01-01", periods=4, freq="D")
         frame = pd.DataFrame(

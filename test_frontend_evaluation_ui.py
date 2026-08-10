@@ -52,9 +52,11 @@ class FrontendEvaluationUiTests(unittest.TestCase):
             "def render_litescript_editor()",
             "def render_litescript_compiler_panel(source: str)",
             "def render_litescript_academy()",
+            "def render_evaluation_summary(evaluation: dict)",
             "compile_litescript(",
             'key="litescript_run_backtest"',
             'key="litescript_compile_preview"',
+            'widget_key = f"litescript_source_{editor_version}"',
             "Exact compiled Quant Script",
         ):
             self.assertIn(expected, source)
@@ -74,6 +76,24 @@ class FrontendEvaluationUiTests(unittest.TestCase):
             "Try it in LiteScript",
             [button.label for button in academy.button],
         )
+
+    def test_lite_nl_is_an_independent_chat_workspace(self):
+        source = Path("frontend.py").read_text(encoding="utf-8")
+        for expected in (
+            'app_mode == "Lite NL"',
+            "def render_lite_nl_workspace()",
+            "request_litescript(",
+            'input_mode="Lite NL"',
+            "View LiteScript",
+        ):
+            self.assertIn(expected, source)
+
+        app = AppTest.from_file("frontend.py", default_timeout=30)
+        app.session_state["workspace_mode"] = "Lite NL"
+        app.run()
+        self.assertFalse(app.exception)
+        self.assertTrue(any("Lite NL" in block.value for block in app.markdown))
+        self.assertIn("New Chat", [button.label for button in app.button])
 
     def test_prompt_variants_and_confidence_ui_are_removed(self):
         source = Path("frontend.py").read_text(encoding="utf-8")
@@ -188,16 +208,24 @@ class FrontendEvaluationUiTests(unittest.TestCase):
         action_start = action_body.split("if effective_input_mode == \"Strategy JSON\":", 1)[0]
         self.assertNotIn('pending_nl_chat_message = ""', action_start)
 
-    def test_saved_results_rebuild_full_charts_without_an_ai_or_prompt_charge(self):
+    def test_chat_reconnect_does_not_auto_restore_or_insert_saved_result_cards(self):
         source = Path("frontend.py").read_text(encoding="utf-8")
-        self.assertIn("Restore full result and Chart Suite", source)
-        self.assertIn("def _queue_saved_backtest_restore", source)
-        self.assertIn("def _attach_restored_backtest", source)
-        self.assertIn('action = "restore"', source)
-        self.assertIn('and action != "restore"', source)
-        self.assertIn('if action == "restore":', source)
-        self.assertIn("Rebuilding the historical result and Chart Suite.", source)
-        self.assertNotIn("Run the DSL again to rebuild charts", source)
+        natural_chat = source.split(
+            "def render_natural_language_chat_workspace", 1
+        )[1].split("def _attach_lite_nl_restored_backtest", 1)[0]
+        lite_chat = source.split("def render_lite_nl_workspace", 1)[1].split(
+            "def render_result_review_panel", 1
+        )[0]
+        self.assertNotIn("_auto_restore_chats", natural_chat)
+        self.assertNotIn("render_saved_backtest_summary(", natural_chat)
+        self.assertNotIn("_render_lite_nl_saved_summary(", lite_chat)
+        self.assertIn("Full in-memory results stay attached", natural_chat)
+
+    def test_frontend_tables_do_not_use_native_arrow_serialization(self):
+        source = Path("frontend.py").read_text(encoding="utf-8")
+        self.assertIn("def _render_safe_dataframe", source)
+        self.assertIn("preview.to_html(", source)
+        self.assertNotIn("st.dataframe(", source)
 
     def test_free_preview_starts_with_a_bounded_simulation(self):
         source = Path("frontend.py").read_text(encoding="utf-8")
@@ -213,6 +241,9 @@ class FrontendEvaluationUiTests(unittest.TestCase):
         self.assertIn("Reload sign-in controls", source)
         self.assertIn("_auth_controls_render", source)
         self.assertIn('key=f"firebase_auth_gate_{auth_render}"', source)
+        self.assertIn('key=f"firebase_auth_bootstrap_{auth_render}"', source)
+        self.assertIn("showControls=False", source)
+        self.assertIn("bootstrap_event == \"authenticated\"", source)
         self.assertIn('auth_event == "signed_out"', source)
         self.assertIn("Restoring your existing session", source)
 

@@ -14,6 +14,7 @@ functions use numeric state codes.
 
 from __future__ import annotations
 
+import ast
 from dataclasses import dataclass
 import math
 import re
@@ -44,6 +45,7 @@ class FeatureFunction:
 
 
 FEATURE_REGISTRY: dict[str, FeatureFunction] = {}
+_FEATURE_METADATA_ATTR = "_pocketquant_feature_metadata"
 
 
 def register_feature(name: str, description: str):
@@ -158,11 +160,19 @@ def feature_referenced_columns(features: Any) -> list[str]:
 
 
 def _dependencies(spec: FeatureSpec, outputs: set[str]) -> set[str]:
-    return {
+    dependencies = {
         value["column"]
         for value in spec.arguments.values()
         if isinstance(value, dict) and "column" in value and value["column"] in outputs
     }
+    for value in spec.arguments.values():
+        if isinstance(value, str):
+            dependencies.update(
+                column.strip()
+                for column in _COLUMN_ANY_RE.findall(value)
+                if column.strip() in outputs
+            )
+    return dependencies
 
 
 def order_feature_specs(specs: list[FeatureSpec]) -> list[list[FeatureSpec]]:
@@ -200,6 +210,68 @@ def validate_features(features: Any) -> list[FeatureSpec]:
     return specs
 
 
+def _evaluate_formula_series(df: pd.DataFrame, expression: str) -> pd.Series:
+    """Evaluate the DSL's restricted row arithmetic without Python execution."""
+
+    if not isinstance(expression, str) or not expression.strip():
+        raise ValueError("Feature formula must be non-empty text.")
+
+    columns: dict[str, pd.Series] = {}
+
+    def replace_column(match: re.Match[str]) -> str:
+        column = match.group(1).strip()
+        if column not in df.columns:
+            raise KeyError(f"Feature input column not found: {column}")
+        placeholder = f"column_{len(columns)}"
+        columns[placeholder] = pd.to_numeric(df[column], errors="coerce")
+        return placeholder
+
+    normalized = _COLUMN_ANY_RE.sub(replace_column, expression.strip())
+    normalized = normalized.replace("[", "(").replace("]", ")")
+    try:
+        tree = ast.parse(normalized, mode="eval")
+    except SyntaxError as exc:
+        raise ValueError("Feature formula contains invalid arithmetic syntax.") from exc
+
+    binary_operators = {
+        ast.Add: lambda left, right: left + right,
+        ast.Sub: lambda left, right: left - right,
+        ast.Mult: lambda left, right: left * right,
+        ast.Div: lambda left, right: left / right,
+    }
+
+    def evaluate(node: ast.AST) -> pd.Series | float:
+        if isinstance(node, ast.Expression):
+            return evaluate(node.body)
+        if isinstance(node, ast.Name) and node.id in columns:
+            return columns[node.id]
+        if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)):
+            return float(node.value)
+        if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.UAdd, ast.USub)):
+            value = evaluate(node.operand)
+            return value if isinstance(node.op, ast.UAdd) else -value
+        if isinstance(node, ast.BinOp):
+            operation = next(
+                (
+                    function
+                    for kind, function in binary_operators.items()
+                    if isinstance(node.op, kind)
+                ),
+                None,
+            )
+            if operation is not None:
+                return operation(evaluate(node.left), evaluate(node.right))
+        raise ValueError(
+            "Feature formulas permit only numerical columns, constants, "
+            "parentheses, and +, -, * or /."
+        )
+
+    result = evaluate(tree)
+    if not isinstance(result, pd.Series):
+        result = pd.Series(float(result), index=df.index, dtype=float)
+    return pd.to_numeric(result, errors="coerce").replace([np.inf, -np.inf], np.nan)
+
+
 def _series(df: pd.DataFrame, arguments: dict[str, Any], key: str, *, required: bool = True) -> pd.Series:
     value = arguments.get(key)
     if isinstance(value, dict) and "column" in value:
@@ -209,6 +281,8 @@ def _series(df: pd.DataFrame, arguments: dict[str, Any], key: str, *, required: 
         return pd.to_numeric(df[column], errors="coerce")
     if value is not None and isinstance(value, (int, float, bool)):
         return pd.Series(float(value), index=df.index, dtype=float)
+    if isinstance(value, str) and _COLUMN_ANY_RE.search(value):
+        return _evaluate_formula_series(df, value)
     if required:
         raise ValueError(f"Feature requires numerical input `{key}`.")
     return pd.Series(np.nan, index=df.index, dtype=float)
@@ -331,6 +405,17 @@ def feature_linear_transform(df, a):
     if minimum is not None and maximum is not None and minimum > maximum:
         raise ValueError("Feature parameter `minimum` may not exceed `maximum`.")
     return out.clip(lower=minimum, upper=maximum)
+
+
+@register_feature(
+    "formula",
+    "Safe candle-by-candle arithmetic over numerical rows; LiteScript creates this automatically for +, -, * and / inputs.",
+)
+def feature_formula(df, a):
+    expression = a.get("expression")
+    if not isinstance(expression, str) or not expression.strip():
+        raise ValueError("Feature parameter `expression` must be non-empty text.")
+    return _evaluate_formula_series(df, expression)
 
 
 @register_feature(
@@ -733,7 +818,10 @@ def feature_select_points(df, a):
     return pd.Series(out, index=df.index)
 
 
-@register_feature("trend_points", "Filter sparse points into higher/lower structural sequences.")
+@register_feature(
+    "trend_points",
+    "Filter sparse points into higher/lower structural sequences; direct trendline fitting uses every causally known point in the confirmed current sequence.",
+)
 def feature_trend_points(df, a):
     points, out = _series(df, a, "points"), pd.Series(np.nan, index=df.index)
     direction = _text(a, "direction", "up")
@@ -741,27 +829,76 @@ def feature_trend_points(df, a):
     max_duration = _integer(a, "max_trend_duration", 10**9)
     min_move = _number(a, "min_total_movement", 0)
     normalizer, sequence = _normalizer(df, a), []
+    accepted = pd.Series(np.nan, index=df.index)
+    sequence_ids = pd.Series(np.nan, index=df.index)
+    confirmed = pd.Series(0.0, index=df.index)
+    sequence_id = 0
+    latest_unit = 1.0
     for i, value in enumerate(points):
-        if not np.isfinite(value):
+        if np.isfinite(value):
+            continues = (
+                not sequence
+                or (value > sequence[-1][1] if direction == "up" else value < sequence[-1][1])
+            )
+            if not continues:
+                sequence_id += 1
+                sequence = []
+            sequence.append((i, float(value)))
+            accepted.iloc[i] = float(value)
+            unit = float(normalizer.iloc[i]) if normalizer is not None else 1.0
+            latest_unit = unit
+
+        if not sequence:
             continue
-        if not sequence or (value > sequence[-1][1] if direction == "up" else value < sequence[-1][1]):
-            sequence.append((i, value))
-        else:
-            sequence = [(i, value)]
+        sequence_ids.iloc[i] = float(sequence_id)
         duration = sequence[-1][0] - sequence[0][0]
-        unit = float(normalizer.iloc[i]) if normalizer is not None else 1.0
-        movement = abs(sequence[-1][1] - sequence[0][1]) / unit if np.isfinite(unit) and unit else 0
-        if len(sequence) >= min_points and min_duration <= duration <= max_duration and movement >= min_move:
+        movement = (
+            abs(sequence[-1][1] - sequence[0][1]) / latest_unit
+            if np.isfinite(latest_unit) and latest_unit
+            else 0
+        )
+        is_confirmed = (
+            len(sequence) >= min_points
+            and min_duration <= duration <= max_duration
+            and movement >= min_move
+        )
+        confirmed.iloc[i] = float(is_confirmed)
+        if np.isfinite(value) and is_confirmed:
             out.iloc[i] = value
+
+    output_column = str(a.get("__output_column", "")).strip()
+    if output_column:
+        metadata = df.attrs.setdefault(_FEATURE_METADATA_ATTR, {})
+        metadata[output_column] = {
+            "kind": "trend_points",
+            "accepted_points": accepted,
+            "sequence_id": sequence_ids,
+            "confirmed": confirmed,
+        }
     return out
 
 
 def _sparse_line(df, a) -> dict[str, pd.Series]:
-    points = _series(df, a, "points")
+    points_argument = a.get("points")
+    points_column = (
+        str(points_argument.get("column", "")).strip()
+        if isinstance(points_argument, dict)
+        else ""
+    )
+    metadata = df.attrs.get(_FEATURE_METADATA_ATTR, {}).get(points_column, {})
+    uses_trend_sequence = metadata.get("kind") == "trend_points"
+    points = (
+        pd.to_numeric(metadata["accepted_points"], errors="coerce")
+        if uses_trend_sequence
+        else _series(df, a, "points")
+    )
+    sequence_ids = metadata.get("sequence_id") if uses_trend_sequence else None
+    confirmed_sequence = metadata.get("confirmed") if uses_trend_sequence else None
     min_points, max_points = _integer(a, "min_points", 2), _integer(a, "max_points", 8)
     max_age = _integer(a, "max_age", 150)
     method, output = _text(a, "method", "linear_regression"), _text(a, "output", "price")
     point_list: list[tuple[int, float]] = []
+    active_sequence_id = None
     price = np.full(len(df), np.nan)
     slope = np.full(len(df), np.nan)
     score = np.full(len(df), np.nan)
@@ -770,9 +907,16 @@ def _sparse_line(df, a) -> dict[str, pd.Series]:
     total_change_pct = np.full(len(df), np.nan)
     min_fit_score = _number(a, "min_fit_score", 0.0)
     for i, value in enumerate(points):
+        if uses_trend_sequence:
+            sequence_id = sequence_ids.iloc[i]
+            if np.isfinite(sequence_id) and sequence_id != active_sequence_id:
+                point_list = []
+                active_sequence_id = float(sequence_id)
         if np.isfinite(value):
             point_list.append((i, float(value)))
             point_list = point_list[-max_points:]
+        if uses_trend_sequence and not bool(confirmed_sequence.iloc[i]):
+            continue
         active = [(x, y) for x, y in point_list if i - x <= max_age]
         if len(active) < min_points:
             continue
@@ -1234,7 +1378,11 @@ def feature_event_window_extreme(df, a):
     if operation not in {"min", "max"}:
         raise ValueError("Feature parameter `operation` must be `min` or `max`.")
     maximum_duration = _integer(a, "maximum_duration", 20)
-    event_value = _number(a, "event_value", 0)
+    # event_pulse emits 1.0 on its event candle.  Matching 1 by default makes
+    # the two event primitives compose correctly without a redundant override;
+    # age/countdown series that mark boundaries with 0 remain available through
+    # an explicit event_value=0.
+    event_value = _number(a, "event_value", 1)
 
     out = np.full(len(df), np.nan)
     active = False
@@ -1553,7 +1701,9 @@ def compile_features(all_data_df: pd.DataFrame, features: Any) -> pd.DataFrame:
         for spec in level:
             registered = FEATURE_REGISTRY[spec.function]
             try:
-                result = registered.function(df, dict(spec.arguments))
+                arguments = dict(spec.arguments)
+                arguments["__output_column"] = spec.output
+                result = registered.function(df, arguments)
             except Exception as exc:
                 raise ValueError(
                     f"Feature `{spec.output}` failed in `{spec.function}`: {exc}"

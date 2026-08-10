@@ -88,7 +88,49 @@ def render_login_landing(
     logout_nonce: str,
     legal_urls: dict[str, str],
 ) -> dict | None:
-    """Render the public landing page and return the unchanged auth event."""
+    """Restore Firebase before making the public login interface visible.
+
+    Streamlit session state is process-local. If an instance is replaced, the
+    browser can reconnect without ``auth_uid`` even though Firebase still has a
+    valid local session. A hidden bootstrap component resolves that client state
+    before the landing page is eligible to render.
+    """
+
+    auth_render = int(st.session_state.get("_auth_controls_render", 0) or 0)
+    bootstrap_result = auth_component(
+        firebaseConfig=firebase_config,
+        logoutNonce=logout_nonce,
+        showControls=False,
+        key=f"firebase_auth_bootstrap_{auth_render}",
+        default=None,
+    )
+    bootstrap_event = (
+        str(bootstrap_result.get("event", ""))
+        if isinstance(bootstrap_result, dict)
+        else ""
+    )
+    if bootstrap_event == "authenticated":
+        return bootstrap_result
+    if bootstrap_event != "signed_out":
+        st.markdown(
+            """
+            <style>
+            .pq-auth-restoring {
+                min-height: 68vh; display: grid; place-items: center;
+                color: #696c74; text-align: center;
+            }
+            .pq-auth-restoring span {
+                display: inline-block; width: 8px; height: 8px;
+                margin-right: 8px; border-radius: 50%; background: #6071ef;
+                animation: pqAuthPulse 1.1s ease-in-out infinite;
+            }
+            @keyframes pqAuthPulse { 50% { opacity: .28; transform: scale(.72); } }
+            </style>
+            <div class="pq-auth-restoring"><div><span></span>Restoring your session…</div></div>
+            """,
+            unsafe_allow_html=True,
+        )
+        return bootstrap_result if isinstance(bootstrap_result, dict) else None
 
     st.markdown(LANDING_CSS, unsafe_allow_html=True)
     st.markdown(
@@ -107,10 +149,10 @@ def render_login_landing(
                 '<div class="pq-auth-kicker">Your research workspace</div><h2 class="pq-auth-title">Enter PocketQuant</h2><p class="pq-auth-copy">Sign in to continue to your strategy chats, DSL projects and historical research.</p>',
                 unsafe_allow_html=True,
             )
-            auth_render = int(st.session_state.get("_auth_controls_render", 0) or 0)
             result = auth_component(
                 firebaseConfig=firebase_config,
                 logoutNonce=logout_nonce,
+                showControls=True,
                 key=f"firebase_auth_gate_{auth_render}",
                 default=None,
             )

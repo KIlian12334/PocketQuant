@@ -737,6 +737,23 @@ def _shift_index_to_bar_availability(index: pd.Index, interval: str) -> pd.Index
     return index + _bar_duration_offset(interval)
 
 
+def _normalize_market_datetime_index(index: pd.Index) -> pd.Index:
+    """Return one join-safe timestamp contract for every market-data source.
+
+    Yahoo can return a mixture of timezone-aware and timezone-naive indexes in
+    the same request (notably when crypto, futures, and equities are combined).
+    Pandas refuses to outer-join those indexes.  Internally PocketQuant uses
+    UTC-naive timestamps, which is also the contract returned by the CoinAPI
+    BigQuery backend.
+    """
+    if not isinstance(index, pd.DatetimeIndex):
+        return index
+    normalized = pd.DatetimeIndex(index)
+    if normalized.tz is not None:
+        normalized = normalized.tz_convert("UTC").tz_localize(None)
+    return normalized
+
+
 def _resample_market_frame(processed_data: pd.DataFrame, interval: str) -> pd.DataFrame:
     """Build advertised timeframes that Yahoo Finance does not expose natively."""
     if interval != "4h":
@@ -840,6 +857,10 @@ def fetch_market_data(unique_interval_asset_combinations: list[str]) -> pd.DataF
             print(f"No OHLCV columns found or processed data is empty for {interval_asset}. Skipping.")
             continue
 
+        # Normalize before resampling and before joining markets.  Without this,
+        # one Yahoo result can be tz-aware while another is tz-naive, producing
+        # `Cannot join tz-naive with tz-aware DatetimeIndex`.
+        processed_data.index = _normalize_market_datetime_index(processed_data.index)
         processed_data = _resample_market_frame(processed_data, interval)
         processed_data.index = _shift_index_to_bar_availability(processed_data.index, interval)
         processed_data[f"{interval}_{asset}__bar_available"] = True
@@ -848,6 +869,11 @@ def fetch_market_data(unique_interval_asset_combinations: list[str]) -> pd.DataF
         if all_data_df.empty:
             all_data_df = processed_data
         else:
+            # Keep this boundary defensive as callers and future cache layers
+            # may supply a frame that did not pass through the normalization
+            # immediately above.
+            all_data_df.index = _normalize_market_datetime_index(all_data_df.index)
+            processed_data.index = _normalize_market_datetime_index(processed_data.index)
             all_data_df = all_data_df.join(processed_data, how="outer")
 
         print(f"Successfully fetched and merged data for {interval_asset}.")

@@ -3,12 +3,78 @@ import copy
 import cloud_persistence
 
 
+def test_workspace_save_retries_after_transient_error_even_without_new_changes():
+    fingerprint = "same-workspace"
+    assert not cloud_persistence.workspace_save_required(
+        fingerprint,
+        fingerprint,
+        None,
+    )
+    assert cloud_persistence.workspace_save_required(
+        fingerprint,
+        fingerprint,
+        "temporary Firestore failure",
+    )
+    assert cloud_persistence.workspace_save_required(
+        "new-workspace",
+        fingerprint,
+        None,
+    )
+
+
+def test_firestore_encoding_round_trips_nested_strategy_arrays():
+    strategy = {
+        "entry_if": [["(1)_true", "(2)_true"], ["(3)_true"]],
+        "active_conditions": {"buy_if_all": [["a", "b"]]},
+    }
+
+    encoded = cloud_persistence._firestore_encode(strategy)
+
+    def assert_no_direct_nested_arrays(value):
+        if isinstance(value, list):
+            assert not any(isinstance(item, list) for item in value)
+            for item in value:
+                assert_no_direct_nested_arrays(item)
+        elif isinstance(value, dict):
+            for item in value.values():
+                assert_no_direct_nested_arrays(item)
+
+    assert_no_direct_nested_arrays(encoded)
+    assert cloud_persistence._firestore_decode(encoded) == strategy
+
+
+def test_firestore_decoder_keeps_legacy_unencoded_documents_compatible():
+    legacy = {"messages": [{"role": "user", "tags": ["one", "two"]}]}
+    assert cloud_persistence._firestore_decode(legacy) == legacy
+
+
 def test_firebase_profile_ids_are_stable_and_user_specific():
     first = cloud_persistence.profile_document_id_from_uid("firebase-user-1")
     assert first == cloud_persistence.profile_document_id_from_uid("firebase-user-1")
     assert first != cloud_persistence.profile_document_id_from_uid("firebase-user-2")
     assert len(first) == 40
     assert "firebase-user" not in first
+
+
+def test_firestore_client_is_reused_across_streamlit_reruns(monkeypatch):
+    from google.cloud import firestore
+
+    created = []
+    monkeypatch.setattr(
+        firestore,
+        "Client",
+        lambda project=None: created.append(project) or object(),
+    )
+    monkeypatch.setenv("POCKETQUANT_FIRESTORE_PROJECT", "pocketquant-test")
+    cloud_persistence._firestore_client.cache_clear()
+    try:
+        first = cloud_persistence._firestore_client()
+        second = cloud_persistence._firestore_client()
+    finally:
+        cloud_persistence._firestore_client.cache_clear()
+
+    assert first is second
+    assert created == ["pocketquant-test"]
 
 
 def test_compact_workspace_keeps_reconstructable_state_without_large_frames():
@@ -37,6 +103,26 @@ def test_compact_workspace_keeps_reconstructable_state_without_large_frames():
                             "run_id": "run-1",
                             "strategy": {"strategy_id": "rsi"},
                             "metrics": {"return_pct": 1.2},
+                            "compiled_df": object(),
+                        },
+                    }
+                ],
+            }
+        ],
+        "lite_nl_chats": [
+            {
+                "id": "lite-chat-1",
+                "title": "Readable RSI",
+                "messages": [
+                    {
+                        "role": "assistant",
+                        "content": "LiteScript compiled.",
+                        "litescript": "btc = asset(BTCUSD, 1h)\nentry = close(btc) > 0",
+                        "strategy_json": {"strategy_id": "lite-rsi"},
+                        "backtest_state": {
+                            "run_id": "lite-run-1",
+                            "strategy": {"strategy_id": "lite-rsi"},
+                            "metrics": {"total_return_pct": 1.0},
                             "compiled_df": object(),
                         },
                     }
@@ -89,6 +175,10 @@ def test_compact_workspace_keeps_reconstructable_state_without_large_frames():
         "stage": "first_complete",
     }
     assert workspace["nl_chats"][0]["active_request"]["prompt"] == "Test RSI recovery"
+    lite_message = workspace["lite_nl_chats"][0]["messages"][0]
+    assert lite_message["litescript"].startswith("btc = asset")
+    assert lite_message["backtest_summary"]["run_id"] == "lite-run-1"
+    assert "compiled_df" not in lite_message["backtest_summary"]
     research_result = workspace["research_chats"][0]["messages"][0]["research_result"]
     assert research_result["studies"] == []
     assert workspace["dsl_projects"][0]["code"] == '{"strategy_id":"trend"}'
@@ -130,6 +220,7 @@ def test_apply_workspace_restores_preferences_and_project_collections():
 def test_empty_account_collections_replace_stale_browser_state():
     state = {
         "nl_chats": [{"id": "another-users-chat"}],
+        "lite_nl_chats": [{"id": "another-users-lite-nl-chat"}],
         "research_chats": [{"id": "another-users-research"}],
         "dsl_projects": [{"id": "another-users-project"}],
         "litescript_projects": [{"id": "another-users-lite-project"}],
@@ -139,6 +230,7 @@ def test_empty_account_collections_replace_stale_browser_state():
         {
             "preferences": {},
             "nl_chats": [],
+            "lite_nl_chats": [],
             "research_chats": [],
             "dsl_projects": [],
             "litescript_projects": [],
@@ -148,6 +240,7 @@ def test_empty_account_collections_replace_stale_browser_state():
 
     assert state == {
         "nl_chats": [],
+        "lite_nl_chats": [],
         "research_chats": [],
         "dsl_projects": [],
         "litescript_projects": [],

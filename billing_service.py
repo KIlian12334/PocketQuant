@@ -30,6 +30,7 @@ EXPECTED_UNIT_AMOUNT = 699
 EXPECTED_INTERVAL = "month"
 NON_LIVE_WORKSPACES = (
     "Natural Language",
+    "Lite NL",
     "LiteScript",
     "DSL Coding",
     "Research",

@@ -41,6 +41,10 @@ Rules:
 - `event_pulse` emits sparse 1.0 values only on event candles; NaN means no event.
 - Use `event_count` with either `start_event` plus `end_event`, or one
   `boundary_event` with `boundary_mode=consecutive`. Do not mix both forms.
+- LiteScript also accepts `boundary_event=start_event + end_event` as a compact
+  spelling for distinct boundaries. The translator maps the left pulse to the
+  start and the right pulse to the end; it is not numerical addition. Prefer
+  explicit `start_event` and `end_event` when their roles are already known.
 - `event_count(output=completed)` is sparse and appears only on a valid end
   boundary. `held` retains the latest completed count; `running` exposes the
   current active count. Expired or restarted incomplete episodes are discarded.
@@ -64,6 +68,7 @@ Event composition example:
 }
 
 Compact signatures (`output` selects a numerical result where shown):
+- formula(expression; compiler-generated for safe row arithmetic using +, -, *, /)
 - true_range(high; low; close)
 - atr(high; low; close; lookback)
 - linear_transform(source; multiplier=1; offset=0; minimum optional; maximum optional)
@@ -93,7 +98,7 @@ Compact signatures (`output` selects a numerical result where shown):
 - swing_size/swing_duration/swing_direction(pivot_highs; pivot_lows; normalizer optional)
 - filter_points/significant_swing_price(points; min_distance; normalizer optional; min_separation_bars)
 - select_points(points; selection=most_recent|highest|lowest; count; max_age; output=price|age)
-- trend_points(points; direction=up|down; min_points; min_trend_duration; max_trend_duration; min_total_movement; normalizer optional)
+- trend_points(points; direction=up|down; min_points; min_trend_duration; max_trend_duration; min_total_movement; normalizer optional). When passed directly to fit_trendline, all points in the causally confirmed current sequence are fitted, so matching min_points=N means N points rather than two compounded N thresholds; a structural reset clears the fitter's prior sequence.
 - fit_trendline(points; method=last_two_points|linear_regression|robust_regression|quantile_regression; quantile optional; min_points; max_points; max_age; min_fit_score; output=price|slope|slope_pct|total_change_pct|fit_score|point_count|age|state)
 - fit_curve(source; lookback; degree; output=value|first_derivative|second_derivative|fit_score)
 - piecewise_trend(source; lookback; min_segment_bars; change_window)
@@ -112,7 +117,7 @@ Compact signatures (`output` selects a numerical result where shown):
 - bars_since_cross(source; reference; direction=above|below; max_age)
 - event_pulse(source; mode=finite|positive|equals|rising_edge|enter_state|exit_state|cross_above|cross_below|becomes_finite|change; value defaults to 1, or 0 for positive; reference required for crosses)
 - event_count(event; start_event+end_event OR boundary_event; event_mode=finite|positive|equals|rising_edge; start/end/boundary modes and values optional; maximum_duration optional; include_start=false; include_end=false; restart_on_new_start=true; reopen_on_boundary=true; output=completed|held|running|active|duration)
-- event_window_extreme(source; start_event; end_event; operation=min|max; maximum_duration; event_value=0)
+- event_window_extreme(source; start_event; end_event; operation=min|max; maximum_duration; event_value=1)
 - event_projection(value; slope; event; event_value=0; maximum_duration)
 - maximum_excursion/maximum_break_distance(source; reference; direction=above|below; lookback; normalizer optional)
 - three_bar_gap_size(high; low; direction=bullish|bearish; offset=2; normalizer optional)

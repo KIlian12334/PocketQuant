@@ -65,6 +65,7 @@ def test_subscription_access_never_includes_live_terminal(monkeypatch):
     assert tier == billing_service.ACCESS_SUBSCRIBER
     assert billing_service.can_access_live_terminal(tier) is False
     assert "Live Terminal" not in billing_service.workspace_options_for_access_tier(tier)
+    assert "Lite NL" in billing_service.workspace_options_for_access_tier(tier)
     assert "Live Terminal" in billing_service.workspace_options_for_access_tier(
         billing_service.ACCESS_BETA
     )

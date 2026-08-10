@@ -110,7 +110,16 @@
 
     const post = (type, extra = {}) =>
       window.parent.postMessage({ isStreamlitMessage: true, type, ...extra }, "*");
-    const setHeight = () => post("streamlit:setFrameHeight", { height: 264 });
+    let controlsVisible = true;
+    const setHeight = () =>
+      post("streamlit:setFrameHeight", { height: controlsVisible ? 264 : 1 });
+    const setControlsVisible = visible => {
+      controlsVisible = Boolean(visible);
+      const card = document.querySelector("main");
+      if (card) card.style.display = controlsVisible ? "block" : "none";
+      document.body.style.background = controlsVisible ? "" : "transparent";
+      setHeight();
+    };
     const setValue = value => post("streamlit:setComponentValue", { value });
     const status = (message, isError = false) => {
       const node = document.getElementById("status");
@@ -141,6 +150,7 @@
     }
 
     async function configure(args) {
+      setControlsVisible(args?.showControls !== false);
       const config = args?.firebaseConfig || {};
       const project = String(config.projectId || "");
       if (!project) {
@@ -207,7 +217,6 @@
     window.addEventListener("message", event => {
       if (event.data?.type === "streamlit:render") {
         configure(event.data.args || {}).catch(error => status(friendlyError(error), true));
-        setHeight();
       }
     });
     post("streamlit:componentReady", { apiVersion: 1 });

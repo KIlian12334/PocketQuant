@@ -15,21 +15,9 @@ from price_action_features import FEATURE_REGISTRY
 from quant_script import _FEATURE_POSITIONAL, _INDICATORS, _RUNTIME_NAMES, _STATE_FUNCTIONS
 
 
-DEFAULT_LITESCRIPT = """# A complete first LiteScript strategy
-btc = asset(BTCUSD, 1h)
-fast = ema(btc, 20)
-slow = ema(btc, 50)
-
-trend_started = cross_above(fast, slow)
-trend_ended = cross_below(fast, slow)
-
-entry = trend_started
-exit = trend_ended
-
-direction = long
-execution = close(btc)
-stop_loss = 4%
-max_trades_per_setup = 1
+DEFAULT_LITESCRIPT = """use BTCUSD, 1h
+long when rsi(14) crosses_above 50
+risk: stop = 4%, once_per_setup
 """
 
 
@@ -64,11 +52,16 @@ That is the point of LiteScript: a script follows roughly the same sequence you
 would follow while looking at a chart.
 
 1. **Choose the market and candles.** Here we select Bitcoin and one-hour candles.
-2. **Add the tools you want to observe.** Here those tools are two moving averages.
-3. **Describe exactly what must happen.** The fast average crosses above or below
-   the slow average.
-4. **Tell the simulator what those events mean.** One event opens the simulated
-   position; the other closes it.
+2. **Add the tool you want to observe.** Here that tool is RSI with a 14-candle
+   lookback. Because it is only used once, it does not need a separate name.
+3. **Describe exactly what must happen.** RSI crosses upward through 50.
+4. **Tell the simulator what that event means.** It becomes a simulated long
+   entry with a 4% stop and one entry per setup.
+
+`use BTCUSD, 1h` establishes a default chart. After that, `rsi(14)`, `close`,
+`ema(20)`, and other unqualified chart tools use Bitcoin one-hour data. Any tool
+can still override that default, and any value can still receive a name. The
+short form removes repetition; it does not remove language functionality.
 
 This four-part pattern appears everywhere in LiteScript—from a first moving-average
 test to trendlines, event memory, adaptive rules, and multi-asset portfolios. You
@@ -80,7 +73,7 @@ you will be able to write and run the complete example yourself. The later cours
 then explains every language tool and every available feature.
 """,
         DEFAULT_LITESCRIPT,
-        "Every script follows the same human sequence: choose data, add observations, check conditions, and derive simulated actions.",
+        "A complete one-market strategy can take three lines; add names only when they make the observation clearer or reusable.",
         4,
     ),
     _chapter(
@@ -723,6 +716,12 @@ pivots. Then `trend_points` keeps only a sequence that satisfies your direction,
 minimum point count, duration, and movement rules. Finally `fit_trendline` fits
 and extends a line through those points.
 
+The two functions share the active structural sequence. If both use
+`min_points=5`, the line becomes available when the fifth qualifying point is
+confirmed—not after five additional points. If a point breaks the higher-low or
+lower-high sequence, the fitter forgets the old sequence and starts again. Earlier
+candles are never rewritten.
+
 The output does not have to be the line price. The same function can return its
 slope, percentage change, fit score, point count, age, or state. Related functions
 measure touches, errors, violations, and strength. `fit_trend_channel` instead
@@ -1302,12 +1301,16 @@ btc_hedge = order(
     _chapter(
         "reference_guide",
         "Reference",
-        "How to Use the Complete Reference",
+        "Every LiteScript Feature",
         """
-You do not need to memorize the whole language. Use the search field in the
-Academy sidebar while writing a script. You can search a name such as
-`fit_trendline`, an input such as `lookback`, or an idea such as `volatility`,
-`wick`, `event`, or `exposure`.
+You do not need to know a function's name before you can find it. This page
+shows the complete LiteScript catalogue, grouped by what each tool does. Read
+the names and short explanations, then expand any feature to see its exact
+syntax, inputs, behavior, and a LiteScript example.
+
+The search field is optional. It only shortens the visible list when you
+already know a word such as `trendline`, `volatility`, `wick`, `event`, or
+`exposure`. Clearing search restores the complete catalogue.
 
 Each result contains:
 
@@ -1322,7 +1325,7 @@ Read a signature such as `sma(market, lookback=14)` this way: `market` is requir
 `lookback` may be supplied, but otherwise 14 is used. A word such as `optional`
 may be omitted. Choices separated by `|` show the accepted options.
 
-The search includes language statements, raw market rows, every indicator,
+The catalogue includes language statements, raw market rows, every indicator,
 condition and history helper, every registered feature, every runtime field,
 portfolio tools, order sizes, and every portfolio-state function. Automated
 coverage checks fail if an engine feature is absent from this reference.
@@ -1343,28 +1346,42 @@ entry = close(btc) > 0""",
 ]
 
 
-def _reference(name: str, kind: str, signature: str, description: str, usage: str) -> dict:
+def _reference(
+    name: str,
+    kind: str,
+    signature: str,
+    description: str,
+    usage: str,
+    *,
+    category: str | None = None,
+    example: str | None = None,
+) -> dict:
     return {
         "name": name,
         "kind": kind,
+        "category": category or kind,
         "signature": signature,
         "description": description,
         "usage": usage,
+        "example": example or signature,
     }
 
 
 LANGUAGE_REFERENCE_ENTRIES = [
     _reference("assignment", "Language", "name = value", "Gives a market, row, feature, condition, book, state value, or order a reusable name.", "Names are evaluated from top to bottom and must be declared before use."),
     _reference("comment", "Language", "# explanation", "Ignores the remainder of the line.", "Use comments to record intent; they do not enter the compiled DSL."),
+    _reference("use", "Market", "use TICKER, interval [as alias]", "Establishes the default asset and candle interval for every unqualified chart value that follows.", "Write `use BTCUSD, 1h` for the shortest form or `use BTCUSD, 1h as btc` when the market will also be referenced by name. A later function may override the default explicitly."),
+    _reference("compact action", "Action", "long when condition | short when condition | exit when condition", "Turns a direct condition into an entry or exit without requiring separate condition, direction, and execution declarations.", "The default market close is used for execution. `entry when` and `pause when` are also accepted. Named `entry = condition` syntax remains available."),
+    _reference("compact risk", "Risk", "risk: stop = 4%, once_per_setup", "Groups common risk and setup controls on one readable line.", "`stop`, `take`, `max_drawdown`, and periodic loss limits map to the established risk fields. `once_per_setup` maps to one allowed entry for each setup."),
     _reference("asset", "Market", "asset(ticker, interval=None)", "Creates an asset or a reusable asset-and-interval market.", "Built-in aliases include btcusd, ethusd, gold, and xauusd. Passing two arguments creates a Market."),
     _reference("market", "Market", "market(ticker, interval)", "Explicit alias for a reusable market.", "Equivalent to asset(ticker, interval)."),
     *[
-        _reference(name, "OHLCV", f"{name}(market)", f"Returns the market's {name} dataframe row.", "Use it in arithmetic, comparisons, or advanced feature inputs.")
+        _reference(name, "OHLCV", f"{name} | {name}() | {name}(market)", f"Returns the market's {name} dataframe row.", "Inside a compact condition, the bare name uses the default market. Empty parentheses also use the default market, including inside advanced feature calls. Passing a market overrides it.")
         for name in ("open", "high", "low", "close", "volume")
     ],
-    _reference("sma", "Indicator", "sma(market, lookback=14)", "Calculates the arithmetic mean of the market's latest closing prices over the selected number of candles.", "**Inputs:** `market` is a named asset and interval; `lookback` is the candle count and defaults to 14. You may also write `sma(asset, interval, lookback)`. **Output:** one moving-average price on each candle after enough history exists."),
-    _reference("ema", "Indicator", "ema(market, lookback=14)", "Calculates a moving average that gives more weight to recent closing prices than older ones.", "**Inputs:** `market` is a named asset and interval; `lookback` controls how quickly the average reacts and defaults to 14. You may also write `ema(asset, interval, lookback)`. **Output:** one exponential-average price per candle."),
-    _reference("rsi", "Indicator", "rsi(market, lookback=14)", "Compares smoothed upward and downward closing-price changes and returns a value from 0 to 100.", "**Inputs:** `market` is a named asset and interval; `lookback` controls the smoothing period and defaults to 14. You may also write `rsi(asset, interval, lookback)`. **Output:** one RSI value per candle; thresholds only become conditions when you explicitly compare the row."),
+    _reference("sma", "Indicator", "sma(lookback=14) | sma(lookback, asset, interval) | sma(market, lookback)", "Calculates the arithmetic mean of the market's latest closing prices over the selected number of candles.", "**Inputs:** With `use`, only the optional lookback is needed: `sma(20)`. `sma(20, BTCUSD, 1min)` overrides the default locally. The established named-market form `sma(btc, 20)` remains valid. **Output:** one moving-average price on each candle after enough history exists."),
+    _reference("ema", "Indicator", "ema(lookback=14) | ema(lookback, asset, interval) | ema(market, lookback)", "Calculates a moving average that gives more weight to recent closing prices than older ones.", "**Inputs:** With `use`, only the optional lookback is needed: `ema(20)`. `ema(20, BTCUSD, 1min)` overrides the default locally. The named-market form remains valid. **Output:** one exponential-average price per candle."),
+    _reference("rsi", "Indicator", "rsi(lookback=14) | rsi(lookback, asset, interval) | rsi(market, lookback)", "Compares smoothed upward and downward closing-price changes and returns a value from 0 to 100.", "**Inputs:** With `use`, write `rsi` for RSI-14 in a compact condition or `rsi(20)` for another lookback. `rsi(14, BTCUSD, 1min)` overrides the default; `rsi(btc, 14)` preserves the named-market form. **Output:** one RSI value per candle."),
     _reference("bollingerupper", "Indicator", "bollingerupper(market, lookback=14)", "Returns the rolling closing-price mean plus two rolling standard deviations.", "**Inputs:** `market` and a `lookback` that defaults to 14. **Output:** the upper band price. Aliases: `bollinger_upper`, `bb_upper`."),
     _reference("bollingermid", "Indicator", "bollingermid(market, lookback=14)", "Returns the rolling mean used as the centre of the Bollinger bands.", "**Inputs:** `market` and a `lookback` that defaults to 14. **Output:** the middle-band price. Aliases: `bollinger_mid`, `bb_mid`."),
     _reference("bollingerlower", "Indicator", "bollingerlower(market, lookback=14)", "Returns the rolling closing-price mean minus two rolling standard deviations.", "**Inputs:** `market` and a `lookback` that defaults to 14. **Output:** the lower-band price. Aliases: `bollinger_lower`, `bb_lower`."),
@@ -1547,6 +1564,125 @@ _engine_reference_by_name_kind = {
 }
 
 
+_FEATURE_CATEGORIES = {
+    "Candle measurements": {
+        "true_range", "atr", "candle_body", "candle_range", "upper_wick",
+        "lower_wick", "body_to_range", "close_location", "candle_overlap",
+    },
+    "Rolling statistics": {
+        "formula", "linear_transform", "observation_statistic", "rolling_min", "rolling_max",
+        "rolling_mean", "rolling_std", "rolling_mad", "rolling_volatility",
+        "rolling_percentile", "zscore", "compression_score",
+    },
+    "Movement and distance": {
+        "normalized_distance", "change", "slope", "acceleration", "path_length",
+        "movement_efficiency", "direction_changes", "break_distance",
+        "maximum_excursion", "maximum_break_distance", "recovery_fraction",
+    },
+    "Pivots and swings": {
+        "pivot_price", "last_pivot_price", "pivot_age", "pivot_spacing",
+        "pivot_prominence", "swing_size", "swing_duration", "swing_direction",
+        "filter_points", "significant_swing_price", "select_points", "trend_points",
+        "structure_state", "structure_run_length", "last_structural_high",
+        "last_structural_low",
+    },
+    "Trendlines and channels": {
+        "fit_trendline", "fit_curve", "piecewise_trend", "fit_trend_channel",
+        "channel_position", "channel_width", "trendline_touch_count",
+        "trendline_error", "trendline_strength", "select_active_trendline",
+    },
+    "Levels and ranges": {
+        "cluster_points", "price_cluster_level", "price_cluster_boundary",
+        "support_zone", "resistance_zone", "level_touch_count",
+        "level_violation_count", "level_rejection_size", "level_age",
+        "bars_beyond_level", "range_upper", "range_lower", "range_width",
+        "range_position", "range_duration", "select_active_level",
+        "select_active_zone",
+    },
+    "Events and memory": {
+        "bars_since_cross", "event_pulse", "event_count", "event_window_extreme",
+        "event_projection",
+    },
+    "Gaps": {
+        "gap_size", "three_bar_gap_size", "last_gap_upper", "last_gap_lower",
+        "gap_age", "gap_fill_percentage", "active_gap_count",
+    },
+}
+
+
+def _feature_category(feature_name: str) -> str:
+    for category, names in _FEATURE_CATEGORIES.items():
+        if feature_name in names:
+            return category
+    return "Other features"
+
+
+_EXAMPLE_VALUE_BY_PARAMETER = {
+    "source": "close(btc)",
+    "reference": "sma(btc, 50)",
+    "open": "open(btc)",
+    "high": "high(btc)",
+    "low": "low(btc)",
+    "close": "close(btc)",
+    "lookback": "20",
+    "bars": "5",
+    "acceleration_bars": "5",
+    "normalizer": "atr14",
+    "points": "pivot_lows",
+    "pivots": "pivot_lows",
+    "pivot_highs": "pivot_highs",
+    "pivot_lows": "pivot_lows",
+    "upper": "channel_upper",
+    "lower": "channel_lower",
+    "trendline": "active_line",
+    "fit_score": "line_fit",
+    "touch_count": "line_touches",
+    "level": "support",
+    "event": "observed_event",
+    "start_event": "start_event",
+    "end_event": "end_event",
+    "value": "active_line",
+    "slope": "line_slope",
+    "volatility": "vol20",
+    "structure_state": "structure",
+    "target_state": "1",
+    "excursion_reference": "swing_low",
+    "recovery_reference": "active_line",
+}
+
+
+_FEATURE_EXAMPLE_OVERRIDES = {
+    "formula": "ratio = close(eth) / close(btc)  # arithmetic is materialized automatically",
+    "pivot_price": "pivot_lows = pivot_price(source=low(btc), direction=low, left_bars=5, right_bars=3)",
+    "trend_points": "higher_lows = trend_points(points=pivot_lows, direction=up, min_points=5, min_trend_duration=30)",
+    "fit_trendline": "support_line = fit_trendline(points=pivot_lows, method=robust_regression, min_points=5, max_points=5, output=price)",
+    "event_pulse": "break_event = event_pulse(source=close(btc), reference=support_line, mode=cross_below)",
+    "event_count": "episode_count = event_count(event=observed_event, start_event=start_event, end_event=end_event, output=completed)",
+    "event_window_extreme": "episode_low = event_window_extreme(source=low(btc), start_event=start_event, end_event=end_event, operation=min, maximum_duration=20)",
+    "event_projection": "continued_line = event_projection(value=support_line, slope=line_slope, event=break_event, maximum_duration=20)",
+    "observation_statistic": "usual_count = observation_statistic(source=episode_count, statistic=mean, observations=20, minimum_observations=5)",
+    "fit_trend_channel": "channel_upper = fit_trend_channel(source=close(btc), lookback=100, width_method=std, width_value=2, output=upper)",
+    "cluster_points": "support = cluster_points(points=pivot_lows, tolerance=0.5, normalizer=atr14, min_points=3, output=price)",
+    "support_zone": "support = support_zone(points=pivot_lows, tolerance=0.5, normalizer=atr14, min_points=3, output=price)",
+    "resistance_zone": "resistance = resistance_zone(points=pivot_highs, tolerance=0.5, normalizer=atr14, min_points=3, output=price)",
+}
+
+
+def _feature_example(feature_name: str) -> str:
+    """Return a concrete LiteScript call shape for every registered feature."""
+
+    override = _FEATURE_EXAMPLE_OVERRIDES.get(feature_name)
+    if override:
+        return override
+    parameters = _FEATURE_POSITIONAL.get(feature_name, ())
+    arguments = [
+        f"{parameter}={_EXAMPLE_VALUE_BY_PARAMETER.get(parameter, parameter)}"
+        for parameter in parameters
+    ]
+    joined = ", ".join(arguments)
+    return f"result = {feature_name}({joined})"
+
+
 FEATURE_REFERENCE_ENTRIES = []
 for feature_name, registered in sorted(FEATURE_REGISTRY.items()):
     source = _engine_reference_by_name_kind.get((feature_name, "Advanced feature"))
@@ -1581,6 +1717,8 @@ for feature_name, registered in sorted(FEATURE_REGISTRY.items()):
             "exists."
             + positional_note
             + _parameter_guide(signature),
+            category=_feature_category(feature_name),
+            example=_feature_example(feature_name),
         )
     )
 

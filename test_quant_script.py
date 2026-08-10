@@ -1,6 +1,184 @@
 import pytest
+import numpy as np
+import pandas as pd
 
-from quant_script import QuantScriptError, compile_quant_script
+from price_action_features import compile_features
+from quant_script import (
+    QuantScriptError,
+    compile_litescript,
+    compile_quant_script,
+    normalize_litescript_source,
+)
+
+
+def test_three_line_compact_strategy_uses_default_market_and_risk_sugar():
+    source = """use BTCUSD, 1h
+long when rsi crosses_above 50
+risk: stop = 4%, once_per_setup"""
+
+    assert len(source.splitlines()) == 3
+    normalized = normalize_litescript_source(source)
+    assert "entry = cross_above(rsi(), 50)" in normalized
+
+    strategy = compile_litescript(source, validate=True)
+
+    assert strategy["direction"] == "long"
+    assert strategy["execution_price_col"] == "1h_BTC-USD_close"
+    assert strategy["risk_management"] == {"stop_loss_pct": 4.0}
+    assert strategy["max_trades_per_setup"] == 1
+    assert strategy["comparisons"] == [
+        {
+            "id": 1,
+            "class": "1",
+            "field_a": "(1h_BTC-USD_rsi-14)",
+            "operator": ">",
+            "field_b": 50,
+            "cross": True,
+        }
+    ]
+    assert strategy["entry_if"] == ["(1)_true"]
+
+
+def test_compact_default_market_can_be_named_and_overridden_per_feature():
+    strategy = compile_litescript(
+        """use ETHUSD, 1h as eth
+long when rsi(14, BTCUSD, 1min) crosses_above 50
+risk: stop = 4%, once_per_setup""",
+        validate=True,
+    )
+
+    assert strategy["comparisons"][0]["field_a"] == "(1m_BTC-USD_rsi-14)"
+    assert strategy["execution_price_col"] == "1m_BTC-USD_close"
+
+
+def test_compact_direct_advanced_feature_is_materialized_once_without_alias():
+    strategy = compile_litescript(
+        """use BTCUSD, 1h
+long when zscore(source=close(), lookback=20) > 2
+risk: stop = 4%, once_per_setup""",
+        validate=True,
+    )
+
+    assert strategy["features"] == {
+        "1h_BTC-USD_inline_zscore_1": (
+            "zscore(source=(1h_BTC-USD_close); lookback=20)"
+        )
+    }
+    assert strategy["comparisons"][0]["field_a"] == (
+        "(1h_BTC-USD_inline_zscore_1)"
+    )
+
+
+def test_compact_actions_support_direct_indicators_and_readable_cross_words():
+    strategy = compile_litescript(
+        """use BTCUSD, 1h
+long when ema(9) crosses_above ema(21)
+exit when ema(9) crosses below ema(21)
+risk: stop = 4%, once_per_setup""",
+        validate=True,
+    )
+
+    assert strategy["entry_if"] == ["(1)_true"]
+    assert strategy["exit_if"] == ["(2)_true"]
+    assert strategy["comparisons"][0]["field_a"] == "(1h_BTC-USD_ema-9)"
+    assert strategy["comparisons"][1]["field_b"] == "(1h_BTC-USD_ema-21)"
+
+
+def test_compact_advanced_features_inherit_market_rows_and_keep_semantic_inputs():
+    strategy = compile_litescript(
+        """use BTCUSD, 1h
+long when atr(14) > rolling_mean(20)
+risk: stop = 4%, once_per_setup""",
+        validate=True,
+    )
+
+    assert list(strategy["features"]) == [
+        "1h_BTC-USD_inline_atr_1",
+        "1h_BTC-USD_inline_rolling_mean_2",
+    ]
+    assert strategy["features"]["1h_BTC-USD_inline_atr_1"] == (
+        "atr(high=(1h_BTC-USD_high); low=(1h_BTC-USD_low); "
+        "close=(1h_BTC-USD_close); lookback=14)"
+    )
+    assert strategy["features"]["1h_BTC-USD_inline_rolling_mean_2"] == (
+        "rolling_mean(source=(1h_BTC-USD_close); lookback=20)"
+    )
+
+
+def test_single_named_market_supplies_missing_trend_channel_source_and_executes():
+    strategy = compile_litescript(
+        """eth = asset(ETHUSD, 1h)
+lower = fit_trend_channel(lookback=20, width_method=std, width_value=2, output=lower)
+entry = close(eth) < lower
+execution = close(eth)
+stop_loss = 4%""",
+        validate=True,
+    )
+
+    assert strategy["features"] == {
+        "1h_ETH-USD_lower": (
+            "fit_trend_channel(source=(1h_ETH-USD_close); lookback=20; "
+            "width_method=std; width_value=2; output=lower)"
+        )
+    }
+
+    index = pd.date_range("2026-01-01", periods=80, freq="h")
+    close = np.linspace(2_000.0, 2_200.0, len(index)) + np.sin(np.arange(len(index))) * 8
+    frame = pd.DataFrame(
+        {
+            "1h_ETH-USD_open": close - 1,
+            "1h_ETH-USD_high": close + 3,
+            "1h_ETH-USD_low": close - 3,
+            "1h_ETH-USD_close": close,
+            "1h_ETH-USD_volume": 100.0,
+        },
+        index=index,
+    )
+    compiled = compile_features(frame, strategy["features"])
+
+    assert "1h_ETH-USD_lower" in compiled
+    assert compiled["1h_ETH-USD_lower"].notna().any()
+
+
+def test_bare_ohlcv_feature_arguments_resolve_without_changing_enum_values():
+    source = """use ETHUSD, 1h
+pivl = pivot_price(low, direction=low, left_bars=3, right_bars=3, min_prominence=0)
+uplows = trend_points(pivl, direction=up, min_points=5, min_trend_duration=10, max_trend_duration=500, min_total_movement=0)
+uline = fit_trendline(uplows, method=linear_regression, min_points=5, max_points=100, max_age=500, output=price)
+broke = event_pulse(close, mode=cross_below, reference=uline)
+retest = event_pulse(close, mode=cross_above, reference=uline)
+lowest = event_window_extreme(low, broke, retest, operation=min, maximum_duration=500)
+long when cross_below(close, lowest)
+risk: stop = 4%, once_per_setup"""
+
+    strategy = compile_litescript(source, validate=True)
+
+    assert strategy["features"]["1h_ETH-USD_pivl"].startswith(
+        "pivot_price(source=(1h_ETH-USD_low); direction=low"
+    )
+    assert strategy["features"]["1h_ETH-USD_broke"].startswith(
+        "event_pulse(source=(1h_ETH-USD_close); mode=cross_below"
+    )
+    assert strategy["features"]["1h_ETH-USD_lowest"].startswith(
+        "event_window_extreme(source=(1h_ETH-USD_low); "
+    )
+
+    index = pd.date_range("2026-01-01", periods=180, freq="h")
+    base = np.linspace(2_000.0, 2_300.0, len(index))
+    close = base + np.sin(np.arange(len(index)) * np.pi / 6) * 25
+    frame = pd.DataFrame(
+        {
+            "1h_ETH-USD_open": close - 1,
+            "1h_ETH-USD_high": close + 4,
+            "1h_ETH-USD_low": close - 4,
+            "1h_ETH-USD_close": close,
+            "1h_ETH-USD_volume": 100.0,
+        },
+        index=index,
+    )
+
+    compiled = compile_features(frame, strategy["features"])
+    assert "1h_ETH-USD_lowest" in compiled
 
 
 def test_compact_indicator_script_translates_to_existing_dsl_and_defaults():
@@ -30,6 +208,119 @@ def test_compact_indicator_script_translates_to_existing_dsl_and_defaults():
     assert strategy["entry_if"] == ["(1)_true"]
     assert strategy["risk_management"] == {"stop_loss_pct": 0.4}
     assert strategy["max_trades_per_setup"] == 1
+
+
+def test_event_count_start_plus_end_shorthand_uses_distinct_causal_boundaries():
+    source = """use ETHUSD, 1h
+pivl = pivot_price(low, direction=low, left_bars=5, right_bars=3, min_prominence=0)
+uplows = trend_points(pivl, direction=up, min_points=4, min_trend_duration=1, max_trend_duration=200, min_total_movement=0)
+uline = fit_trendline(uplows, method=robust_regression, min_points=4, max_points=100, max_age=200, output=price)
+broke = event_pulse(close, mode=cross_below, reference=uline)
+retest = event_pulse(close, mode=cross_above, reference=uline)
+window_done = event_count(event=retest, boundary_event=broke+retest, event_mode=finite, start_mode=rising_edge, end_mode=rising_edge, maximum_duration=15, include_start=false, include_end=true, output=completed)
+lowest = event_window_extreme(low, start_event=broke, end_event=window_done, operation=min, maximum_duration=15)
+short when cross_below(close, lowest)
+risk: stop = 4%, once_per_setup
+max_trades_per_setup = 1"""
+
+    strategy = compile_litescript(source, validate=True)
+
+    window = strategy["features"]["1h_ETH-USD_window_done"]
+    assert "boundary_event=" not in window
+    assert "start_event=(1h_ETH-USD_broke)" in window
+    assert "end_event=(1h_ETH-USD_retest)" in window
+    assert "start_mode=rising_edge" in window
+    assert "end_mode=rising_edge" in window
+
+    index = pd.date_range("2026-01-01", periods=180, freq="h")
+    base = np.linspace(2_000.0, 2_300.0, len(index))
+    close = base + np.sin(np.arange(len(index)) * np.pi / 6) * 25
+    frame = pd.DataFrame(
+        {
+            "1h_ETH-USD_open": close - 1,
+            "1h_ETH-USD_high": close + 4,
+            "1h_ETH-USD_low": close - 4,
+            "1h_ETH-USD_close": close,
+            "1h_ETH-USD_volume": 100.0,
+        },
+        index=index,
+    )
+
+    compiled = compile_features(frame, strategy["features"])
+    assert "1h_ETH-USD_window_done" in compiled
+    assert "1h_ETH-USD_lowest" in compiled
+
+
+def test_multi_asset_arithmetic_is_materialized_before_nested_features():
+    source = """use BTCUSD, 1h as btc
+eth = asset(ETHUSD, 1h)
+ratio = close(eth) / close(btc)
+z = zscore(ratio, 50)
+entry = z < -2
+exit = cross_above(z, 0) | (bars_since_cross(z, 0, direction=above, max_age=10000) >= 72)
+direction = long
+execution = close(eth)
+stop_loss = 5%
+max_trades_per_setup = 1"""
+
+    strategy = compile_litescript(source, validate=True)
+
+    assert list(strategy["features"]) == [
+        "1h_ETH-USD_inline_formula_1",
+        "1h_ETH-USD_z",
+        "1h_ETH-USD_inline_bars_since_cross_2",
+    ]
+    assert strategy["features"]["1h_ETH-USD_inline_formula_1"] == (
+        'formula(expression="[(1h_ETH-USD_close) / (1h_BTC-USD_close)]")'
+    )
+    assert strategy["features"]["1h_ETH-USD_z"] == (
+        "zscore(source=(1h_ETH-USD_inline_formula_1); lookback=50)"
+    )
+
+    index = pd.date_range("2026-01-01", periods=200, freq="h")
+    btc = np.linspace(40_000.0, 50_000.0, len(index))
+    eth = np.linspace(2_000.0, 4_000.0, len(index)) + np.sin(np.arange(len(index)) / 5) * 100
+    frame = pd.DataFrame(
+        {
+            "1h_BTC-USD_close": btc,
+            "1h_ETH-USD_close": eth,
+        },
+        index=index,
+    )
+
+    compiled = compile_features(frame, strategy["features"])
+    ratio = compiled["1h_ETH-USD_inline_formula_1"]
+    assert np.allclose(ratio.to_numpy(), eth / btc)
+    assert compiled["1h_ETH-USD_z"].notna().sum() == 151
+
+
+def test_event_pulse_is_a_first_class_condition_but_price_is_not():
+    strategy = compile_litescript(
+        """use BTCUSD, 1h
+trend = sma(200) > lag(sma(200), 10)
+resistance = rolling_max(high, 20)
+breakout = event_pulse(close, mode=cross_above, reference=resistance)
+retest = event_pulse(close, mode=cross_below, reference=resistance)
+distance_ok = normalized_distance(close, resistance, atr(14)) <= 5
+long when trend & retest & distance_ok
+risk: stop = 3%, once_per_setup""",
+        validate=True,
+    )
+
+    assert strategy["features"]["1h_BTC-USD_retest"].startswith("event_pulse(")
+    assert any(
+        comparison["field_a"] == "(1h_BTC-USD_retest)"
+        and comparison["operator"] == ">"
+        and comparison["field_b"] == 0
+        for comparison in strategy["comparisons"]
+    )
+
+    with pytest.raises(QuantScriptError, match="Expected a comparison"):
+        compile_litescript(
+            """use BTCUSD, 1h
+entry = close
+risk: stop = 3%"""
+        )
 
 
 def test_named_advanced_features_preserve_dependency_order_and_real_functions():

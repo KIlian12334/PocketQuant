@@ -27,6 +27,8 @@ def test_auth_component_supports_google_email_and_streamlit_protocol():
     assert "getIdToken(true)" in html
     assert 'setValue({ event: "signed_out" })' in html
     assert 'class="google-mark"' in html
+    assert "showControls" in html
+    assert "setControlsVisible" in html
 
 
 def test_login_landing_contains_preview_and_unchanged_auth_gate():
@@ -38,7 +40,17 @@ def test_login_landing_contains_preview_and_unchanged_auth_gate():
     assert "pq-preview" in source
     assert "Interface preview · illustrative values" in source
     assert "auth_component(" in source
+    assert 'key=f"firebase_auth_bootstrap_{auth_render}"' in source
+    assert "showControls=False" in source
+    assert "bootstrap_event == \"authenticated\"" in source
     assert 'key=f"firebase_auth_gate_{auth_render}"' in source
+    assert "showControls=True" in source
     assert "Reload sign-in controls" in source
     assert 'auth_event == "signed_out"' in source
     assert "Restoring your existing session" in source
+
+
+def test_frontend_uses_versioned_auth_component_to_avoid_stale_browser_ui():
+    source = (Path(__file__).parent / "frontend.py").read_text(encoding="utf-8")
+
+    assert '"pocketquant_firebase_auth_v2"' in source
