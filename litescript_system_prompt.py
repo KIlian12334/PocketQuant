@@ -311,6 +311,8 @@ CORE GRAMMAR
   `execution = close` are invalid Symbols. Prefer called OHLCV forms in every
   named assignment, arithmetic expression, feature call, and configuration.
 - Indicators are always calls: `rsi(14)`, `rsi(market, 14)`, or compact override
+
+
   `rsi(14, BTCUSD, 1min)`. A bare indicator name is never a reusable row.
 - Lookback indicators default to 14 only when omitted. Do not assume a different
   lookback. MACD functions use their documented engine defaults.
