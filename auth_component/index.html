@@ -74,7 +74,7 @@
   </style>
 </head>
 <body>
-  <main class="auth">
+  <main class="auth" style="display: none">
     <button id="google" class="google" type="button">
       <svg class="google-mark" viewBox="0 0 18 18" aria-hidden="true">
         <path fill="#4285F4" d="M17.64 9.205c0-.639-.057-1.252-.164-1.841H9v3.481h4.844a4.14 4.14 0 0 1-1.797 2.716v2.258h2.909c1.702-1.567 2.684-3.874 2.684-6.614Z"/>
@@ -95,22 +95,15 @@
   </main>
 
   <script type="module">
-    import { initializeApp, getApps } from "https://www.gstatic.com/firebasejs/10.12.5/firebase-app.js";
-    import {
-      browserLocalPersistence,
-      createUserWithEmailAndPassword,
-      getAuth,
-      GoogleAuthProvider,
-      onAuthStateChanged,
-      setPersistence,
-      signInWithEmailAndPassword,
-      signInWithPopup,
-      signOut
-    } from "https://www.gstatic.com/firebasejs/10.12.5/firebase-auth.js";
-
     const post = (type, extra = {}) =>
       window.parent.postMessage({ isStreamlitMessage: true, type, ...extra }, "*");
-    let controlsVisible = true;
+    post("streamlit:componentReady", { apiVersion: 1 });
+    let firebaseModules = null;
+    let terminalEventSent = false;
+    let restoreTimer = null;
+    // Start collapsed so the hidden session bootstrap cannot flash the full
+    // login form before Streamlit delivers its showControls argument.
+    let controlsVisible = false;
     const setHeight = () =>
       post("streamlit:setFrameHeight", { height: controlsVisible ? 264 : 1 });
     const setControlsVisible = visible => {
@@ -120,7 +113,11 @@
       document.body.style.background = controlsVisible ? "" : "transparent";
       setHeight();
     };
-    const setValue = value => post("streamlit:setComponentValue", { value });
+    const setValue = value => {
+      terminalEventSent = true;
+      if (restoreTimer) window.clearTimeout(restoreTimer);
+      post("streamlit:setComponentValue", { value });
+    };
     const status = (message, isError = false) => {
       const node = document.getElementById("status");
       node.textContent = message || "";
@@ -142,6 +139,16 @@
     let configuredProject = "";
     let lastLogoutNonce = localStorage.getItem("pqAuthLogoutNonce") || "";
 
+    async function loadFirebase() {
+      if (firebaseModules) return firebaseModules;
+      const [appModule, authModule] = await Promise.all([
+        import("https://www.gstatic.com/firebasejs/10.12.5/firebase-app.js"),
+        import("https://www.gstatic.com/firebasejs/10.12.5/firebase-auth.js")
+      ]);
+      firebaseModules = { ...appModule, ...authModule };
+      return firebaseModules;
+    }
+
     async function publishUser(user) {
       if (!user) return;
       status("Signed in. Opening PocketQuant…");
@@ -150,21 +157,37 @@
     }
 
     async function configure(args) {
+      terminalEventSent = false;
+      if (restoreTimer) window.clearTimeout(restoreTimer);
+      restoreTimer = window.setTimeout(() => {
+        if (!terminalEventSent) {
+          setValue({ event: "auth_error", message: "Session restore timed out." });
+        }
+      }, 4500);
       setControlsVisible(args?.showControls !== false);
       const config = args?.firebaseConfig || {};
       const project = String(config.projectId || "");
       if (!project) {
         status("Authentication is not configured.", true);
+        setValue({ event: "auth_error", message: "Authentication is not configured." });
         return;
       }
       if (!auth || configuredProject !== project) {
+        const {
+          browserLocalPersistence, getAuth, getApps, initializeApp,
+          onAuthStateChanged, setPersistence
+        } = await loadFirebase();
         const app = getApps().find(item => item.options.projectId === project) || initializeApp(config);
         auth = getAuth(app);
         configuredProject = project;
         await setPersistence(auth, browserLocalPersistence);
         onAuthStateChanged(auth, user => {
           if (user) {
-            publishUser(user).catch(error => status(friendlyError(error), true));
+            publishUser(user).catch(error => {
+              const message = friendlyError(error);
+              status(message, true);
+              setValue({ event: "auth_error", message });
+            });
             return;
           }
           setValue({ event: "signed_out" });
@@ -172,6 +195,7 @@
       }
       const logoutNonce = String(args?.logoutNonce || "");
       if (logoutNonce && logoutNonce !== lastLogoutNonce) {
+        const { signOut } = await loadFirebase();
         lastLogoutNonce = logoutNonce;
         localStorage.setItem("pqAuthLogoutNonce", logoutNonce);
         await signOut(auth);
@@ -188,6 +212,7 @@
       }
       status(create ? "Creating account…" : "Signing in…");
       try {
+        const { createUserWithEmailAndPassword, signInWithEmailAndPassword } = await loadFirebase();
         const credential = create
           ? await createUserWithEmailAndPassword(auth, email, password)
           : await signInWithEmailAndPassword(auth, email, password);
@@ -200,6 +225,7 @@
     document.getElementById("google").addEventListener("click", async () => {
       status("Opening Google sign-in…");
       try {
+        const { GoogleAuthProvider, signInWithPopup } = await loadFirebase();
         const provider = new GoogleAuthProvider();
         provider.setCustomParameters({ prompt: "select_account" });
         const credential = await signInWithPopup(auth, provider);
@@ -216,10 +242,13 @@
 
     window.addEventListener("message", event => {
       if (event.data?.type === "streamlit:render") {
-        configure(event.data.args || {}).catch(error => status(friendlyError(error), true));
+        configure(event.data.args || {}).catch(error => {
+          const message = friendlyError(error);
+          status(message, true);
+          setValue({ event: "auth_error", message });
+        });
       }
     });
-    post("streamlit:componentReady", { apiVersion: 1 });
     setHeight();
   </script>
 </body>

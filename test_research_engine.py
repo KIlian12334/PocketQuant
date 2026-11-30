@@ -5,7 +5,12 @@ import pandas as pd
 
 from research_contract import validate_research_contract
 from research_contract import interval_asset_combinations
-from research_engine import _is_paired_episode_study, compile_research_frame, run_research
+from research_engine import (
+    _baseline_positions,
+    _is_paired_episode_study,
+    compile_research_frame,
+    run_research,
+)
 from research_outcomes import evaluate_outcomes
 
 
@@ -125,6 +130,25 @@ def gold_rsi_research_dsl():
 
 
 class ResearchEngineTests(unittest.TestCase):
+    def test_matched_baseline_returns_row_positions_for_datetime_index(self):
+        frame = sample_market_data(180)
+        frame["regime"] = np.linspace(-1.0, 1.0, len(frame))
+        events = [50, 110]
+        study = {
+            "baseline": {
+                "type": "matched",
+                "samples_per_event": 2,
+                "seed": 731,
+                "match_on": ["(regime)"],
+            }
+        }
+
+        positions = _baseline_positions(frame, events, study, horizon=5)
+
+        self.assertEqual(len(positions), 4)
+        self.assertTrue(all(isinstance(position, int) for position in positions))
+        self.assertTrue(all(0 <= position < len(frame) - 5 for position in positions))
+
     def test_indicator_warmup_is_not_mistaken_for_a_cross(self):
         index = pd.date_range("2024-01-01", periods=5, freq="D")
         data = pd.DataFrame(

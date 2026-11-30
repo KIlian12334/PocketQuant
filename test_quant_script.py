@@ -39,6 +39,24 @@ risk: stop = 4%, once_per_setup"""
     assert strategy["entry_if"] == ["(1)_true"]
 
 
+def test_compact_strategy_exposes_position_risk_and_notional_caps():
+    strategy = compile_litescript(
+        """use BTCUSD, 1h
+long when rsi(14) crosses_above 50
+risk: stop = 4%, risk_per_trade = 0.5%, max_position_size = 10%, max_daily_loss = 2%, max_weekly_loss = 5%, max_monthly_loss = 10%, once_per_setup""",
+        validate=False,
+    )
+    assert strategy["risk_management"] == {
+        "stop_loss_pct": 4.0,
+        "risk_per_trade_pct": 0.5,
+        "max_position_size_pct": 10.0,
+        "max_daily_loss_pct": 2.0,
+        "max_weekly_loss_pct": 5.0,
+        "max_monthly_loss_pct": 10.0,
+    }
+    assert strategy["max_trades_per_setup"] == 1
+
+
 def test_compact_default_market_can_be_named_and_overridden_per_feature():
     strategy = compile_litescript(
         """use ETHUSD, 1h as eth

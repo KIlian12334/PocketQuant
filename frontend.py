@@ -40,7 +40,7 @@ from backtest_evaluation import (
     normalize_evaluation_config,
 )
 from chart_suite_component import build_chart_suite_html
-from education_curriculum import (
+from quant_course import (
     EDUCATION_CHAPTERS as STRUCTURED_EDUCATION_CHAPTERS,
     REFERENCE_ENTRIES as EDUCATION_REFERENCE_ENTRIES,
 )
@@ -570,7 +570,9 @@ PROFILE_NAV_OPTION = "Profile"
 
 def _workspace_display_label(value: str) -> str:
     return {
-        "DSL Coding": "Quant Script",
+        "Natural Language": "Describe",
+        "Education": "Quant Course",
+        "LiteScript Academy": "Learn LiteScript",
     }.get(str(value), str(value))
 
 
@@ -1590,7 +1592,7 @@ def ensure_editor_state():
     if "pending_research_message" not in st.session_state:
         st.session_state.pending_research_message = ""
     if "workspace_mode" not in st.session_state:
-        st.session_state.workspace_mode = "DSL Coding"
+        st.session_state.workspace_mode = "LiteScript"
     if "education_completed_ids" not in st.session_state:
         st.session_state.education_completed_ids = []
     if "education_chapter_id" not in st.session_state:
@@ -1832,6 +1834,13 @@ def _repair_chat_turn_sequence(chat: dict):
     repaired = []
     changed = False
     for message in messages:
+        if not isinstance(message, dict):
+            message = {
+                "role": "user",
+                "content": str(message or "").strip(),
+                "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            }
+            changed = True
         role = str(message.get("role", "user"))
         if role == "user" and repaired and repaired[-1].get("role") == "user":
             repaired.append(
@@ -4421,7 +4430,7 @@ def render_litescript_editor() -> str:
 
     st.markdown("<div class='pq-section-title'>LiteScript</div>", unsafe_allow_html=True)
     st.markdown(
-        "<div class='pq-section-subtitle'>Write readable rules. PocketQuant translates them into the established deterministic Quant Script before backtesting.</div>",
+        "<div class='pq-section-subtitle'>Write the exact rules you want to test, then run them against historical data.</div>",
         unsafe_allow_html=True,
     )
     st.subheader(
@@ -4493,10 +4502,10 @@ def render_litescript_compiler_panel(source: str) -> None:
     """Expose translation and learning help without executing market data."""
 
     with st.container(border=True):
-        st.subheader("Readable in. Deterministic out.")
+        st.subheader("Check before you run")
         st.caption(
-            "Compile preview checks the language and shows the exact Quant Script. "
-            "It does not fetch data or consume an AI prompt."
+            "Compile preview checks names, syntax, and rule structure. It does not "
+            "fetch data or consume an AI prompt."
         )
         if st.button(
             "Compile preview",
@@ -4511,25 +4520,20 @@ def render_litescript_compiler_panel(source: str) -> None:
                 st.error(str(exc))
             except Exception as exc:
                 st.session_state.litescript_compiled_strategy = None
-                st.error(f"Existing DSL validation failed: {exc}")
+                st.error(f"LiteScript validation failed: {exc}")
             else:
                 st.session_state.litescript_compiled_strategy = compiled
                 _save_active_litescript_project()
-                st.success("Valid LiteScript. Translation is ready for the existing engine.")
-
-        compiled = st.session_state.get("litescript_compiled_strategy")
-        if isinstance(compiled, dict):
-            with st.expander("Exact compiled Quant Script", expanded=False):
-                st.code(pretty_json(compiled), language="json")
+                st.success("Valid LiteScript. Ready to backtest.")
 
         st.divider()
         st.markdown("**Need one syntax answer?**")
         st.caption(
-            "The Academy starts with a one-minute script and contains the complete "
-            "language, advanced-feature, runtime, and portfolio reference."
+            "Learn LiteScript starts with a complete working script, then teaches "
+            "each line through editable exercises and a full reference."
         )
         if st.button(
-            "Open LiteScript Academy",
+            "Learn LiteScript",
             key="litescript_open_academy",
             use_container_width=True,
         ):
@@ -5092,6 +5096,8 @@ def render_research_workspace() -> None:
                     "The answer appears first; its exact Research DSL and observations stay expandable."
                 )
         for message_index, message in enumerate(messages):
+            if not isinstance(message, dict):
+                continue
             role = "assistant" if message.get("role") == "assistant" else "user"
             avatar = ai_chat_avatar() if role == "assistant" else user_chat_avatar()
             with st.chat_message(role, avatar=avatar):
@@ -5153,9 +5159,8 @@ def render_saved_backtest_summary(summary: dict, *, key: str) -> None:
         str(int(trades_value)) if trades_value is not None else "n/a",
     )
     st.caption(
-        "PocketQuant restored this compact result from Google Cloud. The exact "
-        "Quant Script can rebuild its charts and candle-level audit without another "
-        "AI request."
+        "PocketQuant restored this compact result from Google Cloud. The saved rule "
+        "definition can rebuild its charts and candle-level audit without another AI request."
     )
     if st.button(
         "Restore full result and Chart Suite",
@@ -5165,7 +5170,7 @@ def render_saved_backtest_summary(summary: dict, *, key: str) -> None:
     ):
         if _queue_saved_backtest_restore(summary):
             st.rerun()
-        st.error("This older result does not contain a restorable Quant Script.")
+        st.error("This older result does not contain a restorable rule definition.")
 
 
 def _queue_natural_language_prompt(prompt: str) -> None:
@@ -5398,7 +5403,7 @@ def _render_upgrade_offer(*, key_prefix: str, exhausted: bool) -> None:
     elif notice == "cancelled":
         st.info("Checkout was closed. Nothing was charged.")
 
-    headline = "Keep testing every idea" if exhausted else "Unlock the full workspace"
+    headline = "Keep testing every idea" if exhausted else "Join the paid beta"
     introduction = (
         "Your five free prompts are complete. Your chats and results stay saved."
         if exhausted
@@ -5407,22 +5412,21 @@ def _render_upgrade_offer(*, key_prefix: str, exhausted: bool) -> None:
     st.markdown(
         f"""
         <div class="pq-upgrade-card">
-          <div class="pq-upgrade-kicker">POCKETQUANT · €6.99 / MONTH</div>
+          <div class="pq-upgrade-kicker">PAID BETA · EUR 6.99 / MONTH</div>
           <div class="pq-upgrade-title">{headline}</div>
           <div class="pq-upgrade-copy">{introduction}</div>
           <div class="pq-upgrade-benefits">
-            <span>Unlimited idea tests</span><span>Quant Script</span>
-            <span>Research</span><span>Education</span><span>Cloud save</span>
+            <span>Unlimited idea tests</span><span>LiteScript</span>
+            <span>Research</span><span>Learn LiteScript</span><span>Cloud save</span>
           </div>
-          <div class="pq-upgrade-note">Cancel monthly. Live trading is not included.</div>
+          <div class="pq-upgrade-note">Founding price for your uninterrupted subscription. Cancel monthly. Live trading is not included.</div>
         </div>
         """,
         unsafe_allow_html=True,
     )
     st.caption(
-        "AI turns your words into fixed rules. PocketQuant then tests those rules "
-        "against historical prices. The saved rules are called Quant Script—your "
-        "result is calculated, not simply written by a chatbot."
+        "Describe it. Wait about 20 seconds. See what it would have done, every "
+        "simulated trade, and where the strategy failed."
     )
 
     billing_state = _current_billing_state()
@@ -5468,7 +5472,7 @@ def _render_upgrade_offer(*, key_prefix: str, exhausted: bool) -> None:
             (
                 "Start test subscription · €6.99/month"
                 if billing_service.stripe_test_mode_required()
-                else "Continue with PocketQuant · €6.99/month"
+                else "Join the paid beta · EUR 6.99/month"
             ),
             type="primary",
             key=f"{key_prefix}_create_checkout",
@@ -5814,6 +5818,8 @@ def render_natural_language_chat_workspace():
 
         has_message_backtests = False
         for message_index, message in enumerate(messages):
+            if not isinstance(message, dict):
+                continue
             role = "assistant" if message.get("role") == "assistant" else "user"
             avatar = ai_chat_avatar() if role == "assistant" else user_chat_avatar()
             message_backtest_state = message.get("backtest_state")
@@ -5840,8 +5846,7 @@ def render_natural_language_chat_workspace():
                     and isinstance(strategy_json, dict)
                     and not isinstance(message_backtest_state, dict)
                 ):
-                    with st.expander("Quant Script", expanded=False):
-                        st.code(pretty_json(strategy_json), language="json")
+                    st.caption("The saved strategy definition is ready to restore.")
                 if isinstance(message_backtest_state, dict):
                     has_message_backtests = True
                     render_backtest_results(message_backtest_state, chat_mode=True)
@@ -5859,7 +5864,7 @@ def render_natural_language_chat_workspace():
                     f"""
                     <div class="pq-chat-working">
                       <span class="pq-chat-working-pulse"></span>
-                      <div><strong>{'PocketQuant is restoring the full result' if restoring_saved_result else 'PocketQuant is building your backtest'}</strong><span>{'Loading the saved Quant Script, rebuilding historical candles and restoring the Chart Suite.' if restoring_saved_result else 'Reading the idea, preparing historical prices and running the fixed rules.'}</span></div>
+                      <div><strong>{'PocketQuant is restoring the full result' if restoring_saved_result else 'PocketQuant is building your backtest'}</strong><span>{'Loading the saved rules, rebuilding historical candles and restoring the Chart Suite.' if restoring_saved_result else 'Reading the idea, preparing historical prices and running the fixed rules.'}</span></div>
                     </div>
                     """,
                     unsafe_allow_html=True,
@@ -6457,7 +6462,7 @@ def render_backtest_results(backtest_state: dict, *, chat_mode: bool = False):
         if input_mode == "Natural Language"
         else "Lite NL"
         if input_mode == "Lite NL"
-        else "Quant Script"
+        else "LiteScript"
     )
     backtester = load_backtester_module()
     signal_diagnostics = build_signal_diagnostics(all_data_df, trades_df)
@@ -6487,16 +6492,6 @@ def render_backtest_results(backtest_state: dict, *, chat_mode: bool = False):
             "simulated equity. Treat this as a result to reject or revise—not as a "
             "forecast of what the market will do."
         )
-
-    if _current_access_tier() != billing_service.ACCESS_FREE:
-        with st.expander("View Quant Script", expanded=False):
-            st.caption("These are the fixed rules PocketQuant used for this historical test.")
-            st.code(pretty_json(strategy), language="json")
-            if window_evaluation:
-                st.caption(
-                    "Adaptive calibration and the selected test window are experiment settings, "
-                    "not strategy logic, so they are intentionally kept outside Quant Script."
-                )
 
     metric_shell = st.container(border=True)
     with metric_shell:
@@ -7441,6 +7436,30 @@ def _education_role_icon(role: str) -> bytes | None:
     return _icon_bytes(icon_path)
 
 
+def _render_course_markdown(content: str) -> None:
+    """Render display equations separately so Markdown cannot expose TeX source."""
+    parts = re.split(r"\$\$(.*?)\$\$", str(content or ""), flags=re.DOTALL)
+    for index, part in enumerate(parts):
+        cleaned = part.strip()
+        if not cleaned:
+            continue
+        if index % 2:
+            st.latex(cleaned)
+        else:
+            st.markdown(cleaned)
+
+
+def _course_core_and_depth(chapter: dict) -> tuple[str, str]:
+    lesson = str(chapter.get("lesson", "")).strip()
+    explicit_core = str(chapter.get("core_lesson", "")).strip()
+    if explicit_core:
+        return explicit_core, lesson
+    paragraphs = [part.strip() for part in lesson.split("\n\n") if part.strip()]
+    if len(paragraphs) <= 3:
+        return lesson, ""
+    return "\n\n".join(paragraphs[:3]), "\n\n".join(paragraphs[3:])
+
+
 def render_education_workspace():
     should_scroll_to_top = bool(st.session_state.pop("education_scroll_to_top", False))
     st.markdown('<div id="pq-education-workspace-top"></div>', unsafe_allow_html=True)
@@ -7469,9 +7488,9 @@ def render_education_workspace():
         if role_icon:
             st.image(role_icon, width=54)
     with title_col:
-        st.markdown("<div class='pq-section-title'>PocketQuant Education</div>", unsafe_allow_html=True)
+        st.markdown("<div class='pq-section-title'>PocketQuant Quant Course</div>", unsafe_allow_html=True)
         st.markdown(
-            "<div class='pq-section-subtitle'>Start in one minute, learn Quant Script, then use every registered feature and portfolio-state function deliberately.</div>",
+            "<div class='pq-section-subtitle'>From your first market idea to mathematics, rigorous backtesting, and defensible quantitative research.</div>",
             unsafe_allow_html=True,
         )
     st.warning(
@@ -7490,7 +7509,7 @@ def render_education_workspace():
             )
         ]
         with st.container(border=True):
-            st.subheader("Indicator, feature & portfolio-state lookup")
+            st.subheader("Mathematics and research lookup")
             if reference_matches:
                 reference_options = {
                     f"{entry['name']} — {entry['kind']}": entry
@@ -7508,7 +7527,7 @@ def render_education_workspace():
                 st.write(selected_reference["description"])
                 st.markdown(selected_reference["usage"])
             else:
-                st.info("No indicator, feature, or portfolio-state function matches this search.")
+                st.info("No mathematics, risk, or research concept matches this search.")
 
     with st.container(border=True):
         st.caption(
@@ -7516,11 +7535,31 @@ def render_education_workspace():
             f"CHAPTER {chapter_index + 1} · {chapter['minutes']} MIN"
         )
         st.header(chapter["title"])
-        st.markdown(chapter["lesson"])
+        core_lesson, deep_lesson = _course_core_and_depth(chapter)
+        _render_course_markdown(core_lesson)
+        if deep_lesson:
+            with st.expander("Optional depth", expanded=False):
+                _render_course_markdown(deep_lesson)
         if chapter.get("dsl_example"):
-            with st.expander("Copy the deterministic Quant Script", expanded=False):
-                st.code(chapter["dsl_example"], language="json")
-        st.info(f"Key idea: {chapter['takeaway']}")
+            with st.expander("Work through the LiteScript example", expanded=False):
+                st.code(chapter["dsl_example"], language="python")
+        st.info(f"Memorize: {chapter['takeaway']}")
+        objectives = chapter.get("objectives", [])
+        if objectives:
+            with st.expander("Can you explain it?", expanded=False):
+                for objective in objectives:
+                    st.markdown(f"- {objective}")
+        exercises = chapter.get("exercises", [])
+        if exercises:
+            with st.expander("Practice", expanded=False):
+                for exercise_index, exercise in enumerate(exercises, start=1):
+                    level = str(exercise.get("level", "Exercise"))
+                    st.markdown(
+                        f"**{exercise_index}. {level}**  \n{exercise.get('prompt', '')}"
+                    )
+                st.markdown("#### Solutions and proof sketches")
+                for exercise_index, exercise in enumerate(exercises, start=1):
+                    st.markdown(f"**{exercise_index}.** {exercise.get('solution', '')}")
 
     chapter_links = chapter.get("chapter_links", [])
     if chapter_links:
@@ -7705,11 +7744,11 @@ def render_litescript_academy() -> None:
     completed = _litescript_education_completed_ids()
 
     st.markdown(
-        "<div class='pq-section-title'>LiteScript Academy</div>",
+        "<div class='pq-section-title'>Learn LiteScript</div>",
         unsafe_allow_html=True,
     )
     st.markdown(
-        "<div class='pq-section-subtitle'>Start by reading a chart in four simple steps, build your first SMA test, then learn every LiteScript tool.</div>",
+        "<div class='pq-section-subtitle'>Write a working script immediately, then change and run each rule until you can build one from a blank editor.</div>",
         unsafe_allow_html=True,
     )
     st.caption(
@@ -7732,18 +7771,25 @@ def render_litescript_academy() -> None:
         )
         st.header(chapter["title"])
         st.markdown(chapter["lesson"])
+        starter = str(chapter.get("starter") or "").strip()
         if chapter.get("example"):
-            st.markdown("### LiteScript example")
-            st.code(chapter["example"], language="python")
+            if starter:
+                st.markdown("### Coding exercise")
+                st.code(starter, language="python")
+                with st.expander("Reveal a compiling solution", expanded=False):
+                    st.code(chapter["example"], language="python")
+            else:
+                st.markdown("### LiteScript example")
+                st.code(chapter["example"], language="python")
             try_col, inspect_col = st.columns(2)
             with try_col:
                 if st.button(
-                    "Try it in LiteScript",
+                    "Start exercise" if starter else "Try it in LiteScript",
                     key=f"litescript_try_{chapter['id']}",
                     type="primary",
                     use_container_width=True,
                 ):
-                    replace_litescript_editor_text(chapter["example"])
+                    replace_litescript_editor_text(starter or chapter["example"])
                     st.session_state.pending_workspace_mode = "LiteScript"
                     st.rerun()
             with inspect_col:
@@ -7751,8 +7797,7 @@ def render_litescript_academy() -> None:
                     st.write(
                         "This copies the example into your LiteScript editor. You can read or "
                         "change it there, then press Run Backtest to perform the historical "
-                        "simulation. Compile preview is available when you want to inspect the "
-                        "exact lower-level definition."
+                        "simulation. Compile preview checks your code before a run."
                     )
         if chapter.get("takeaway"):
             st.info(f"Remember: {chapter['takeaway']}")
@@ -7772,7 +7817,7 @@ def render_litescript_academy() -> None:
     with progress_col:
         st.progress(
             len(completed) / len(LITESCRIPT_CHAPTERS),
-            text=f"{len(completed)} of {len(LITESCRIPT_CHAPTERS)} lessons read",
+            text=f"{len(completed)} of {len(LITESCRIPT_CHAPTERS)} lessons completed",
         )
 
     previous_col, next_col = st.columns(2)
@@ -7818,7 +7863,7 @@ workspace_options = billing_service.workspace_options_for_access_tier(
 )
 if st.session_state.get("workspace_mode") not in workspace_options:
     st.session_state.workspace_mode = (
-        workspace_options[0] if workspace_options else "Natural Language"
+        workspace_options[0] if workspace_options else "LiteScript"
     )
 if pending_workspace_mode in workspace_options:
     st.session_state.workspace_mode = pending_workspace_mode
@@ -7913,11 +7958,11 @@ with st.sidebar:
             st.rerun()
 
     if app_mode == "Education":
-        st.markdown("## PocketQuant Course")
+        st.markdown("## Quant Course")
         st.text_input(
-            "Search indicators, features, research & portfolio state",
+            "Search mathematics, risk, and research concepts",
             key="education_reference_query",
-            placeholder="ATR, exposure, position, order_group…",
+            placeholder="volatility, correlation, z-score, drawdown...",
         )
         education_completed = _education_completed_ids()
         education_total = len(EDUCATION_CHAPTERS)
@@ -7926,17 +7971,17 @@ with st.sidebar:
             education_progress,
             text=f"{len(education_completed)} of {education_total} chapters",
         )
-        st.caption("Choose a fast start or open a grouped section.")
+        st.caption("Begin with Hello, Trader, then follow the chapters in order.")
 
         quick_nl, quick_dsl = st.columns(2)
         with quick_nl:
-            if st.button("AI · 1 min", key="education_quick_nl", use_container_width=True):
-                st.session_state.pending_education_chapter_id = "ai_one_minute"
+            if st.button("Hello, Trader", key="education_quick_nl", use_container_width=True):
+                st.session_state.pending_education_chapter_id = "hello_trader"
                 st.session_state.education_scroll_to_top = True
                 st.rerun()
         with quick_dsl:
-            if st.button("Quant Script · 20 min", key="education_quick_dsl", use_container_width=True):
-                st.session_state.pending_education_chapter_id = "dsl_twenty_minutes"
+            if st.button("Research protocol", key="education_quick_dsl", use_container_width=True):
+                st.session_state.pending_education_chapter_id = "research_protocol"
                 st.session_state.education_scroll_to_top = True
                 st.rerun()
 
@@ -7944,7 +7989,7 @@ with st.sidebar:
         for legend_column, role, label in zip(
             legend_columns,
             ("ai", "code", "human"),
-            ("AI help", "Quant Script", "Human"),
+            ("Describe", "LiteScript", "Research"),
         ):
             with legend_column:
                 icon_path = _education_role_icon(role)
@@ -8042,7 +8087,7 @@ with st.sidebar:
             "backtester remain the only execution path."
         )
     elif app_mode == "LiteScript Academy":
-        st.markdown("## LiteScript Academy")
+        st.markdown("## Learn LiteScript")
         st.text_input(
             "Filter the LiteScript reference (optional)",
             key="litescript_reference_query",
@@ -8061,7 +8106,7 @@ with st.sidebar:
         st.progress(
             len(lite_completed) / len(LITESCRIPT_CHAPTERS),
             text=(
-                f"{len(lite_completed)} of {len(LITESCRIPT_CHAPTERS)} lessons read"
+                f"{len(lite_completed)} of {len(LITESCRIPT_CHAPTERS)} lessons completed"
             ),
         )
         if st.button(
@@ -8438,7 +8483,7 @@ if action is not None:
             else None
         )
         status.write(
-            "Loading the saved Quant Script."
+            "Loading the saved rules."
             if action == "restore"
             else "Reading your idea."
             if free_request
@@ -8455,7 +8500,7 @@ if action is not None:
             if not isinstance(restore_summary, dict) or not isinstance(
                 restore_summary.get("strategy"), dict
             ):
-                raise RuntimeError("The saved result does not contain a restorable Quant Script.")
+                raise RuntimeError("The saved result does not contain a restorable rule definition.")
             strategy_payload = copy.deepcopy(restore_summary["strategy"])
             generated_strategy = {
                 "strategy_payload": strategy_payload,
@@ -8464,7 +8509,7 @@ if action is not None:
             }
         elif effective_input_mode == "LiteScript":
             status.write(
-                "Translating LiteScript into the established Quant Script."
+                "Validating the LiteScript rules."
             )
             strategy_payload = compile_litescript(
                 strategy_json_text,

@@ -18,6 +18,8 @@ ALLOWED_METRICS = {
 }
 TOKEN_RE = re.compile(r"\{\{([a-z_]+)\}\}")
 PERCENT_RE = re.compile(r"(?<![A-Za-z])[-+]?\d+(?:[.,]\d+)?%")
+HASHTAG_RE = re.compile(r"(?<!\w)#[A-Za-z][A-Za-z0-9_]*")
+CORE_HASHTAGS = ("#PocketQuant", "#Backtesting")
 
 
 @dataclass(frozen=True)
@@ -44,20 +46,43 @@ def create_carousel_plan(
 ) -> CarouselPlan:
     instructions = """
 You are the editorial designer for PocketQuant. You receive an exact historical
-backtest record and two screenshots. Create an unusually clear four-slide
-Instagram carousel. Return one JSON object only: {"caption":"...","slides":[
+backtest record and two screenshots. Create a concise four-slide Instagram
+carousel. Return one JSON object only: {"caption":"...","slides":[
 {"eyebrow":"...","title":"...","body":"...","metric":null or one allowed
-metric key,"metric_label":"..."}, ... exactly four]}. Use plain, energetic
-language, but never predict returns, recommend a trade, hide a weak result, or
-imply that historical performance is real execution. Say historical simulation
-or backtest naturally. Do not type any result number into prose. A slide may
-select exactly one metric key and the renderer will insert its verified value.
-Write like a sharp human creator, not a compliance memo or research paper. Use
-short conversational sentences. Avoid phrases such as causal hypothesis,
-deterministic engine, risk-adjusted evidence, methodology, and statistical
-audit. Make the idea understandable to someone who has never coded.
-The caption must contain no numbers except the strategy's indicator parameters;
-end it with: Past performance does not guarantee future results.
+metric key,"metric_label":"..."}, ... exactly four]}.
+
+There is no room for filler, generic praise, methodology language, or repeated
+ideas. Use this exact information hierarchy:
+1. STRATEGY OF THE DAY. The title is a plain-English strategy description in at
+   most 12 words. The body gives only the essential entry/exit logic in one
+   sentence of at most 22 words. Do not reveal the result. metric must be null.
+2. RESULT. Reveal the historical result immediately. The title is one short,
+   useful question about the outcome, such as "It won. Was it luck?" or "Why
+   did it break in the bear market?" The renderer places this single question
+   below the result. Leave body empty; do not add a second interpretation.
+   metric must be total_return_pct.
+3. QUICK READ. Give one concrete strength and one concrete weakness visible in
+   the trade chart: refer to entries, exits, reversals, trends, or holding
+   periods only when visible. Do not describe the equity curve on this slide.
+   The title has at most 7 words and the body has at most 28 words. Do not
+   invent a cause that the evidence cannot show. metric must be null.
+4. BUILD THE NEXT VERSION. In at most 12 words, explain that PocketQuant lets
+   the reader change a rule and test it quickly. Do not repeat "waitlist" or
+   "link in bio" because the renderer adds that CTA. body may be empty. metric
+   must be null.
+
+Never predict returns, recommend a trade, hide a weak result, or imply that a
+historical simulation is live execution. Do not type any result number into
+prose; the renderer inserts verified values. The caption must be brief: one
+sentence for the rules, one sentence for the historical result without adding
+unverified numbers, then a waitlist invitation and the exact disclaimer:
+Past performance does not guarantee future results.
+
+After the disclaimer, add one final line containing 5 to 8 concise hashtags.
+Always include #PocketQuant and #Backtesting. Choose the remaining hashtags
+only from the actual assets and methods in the supplied strategy, plus neutral
+research terms such as #QuantResearch or #StrategyTesting. Never use profit
+promises, advice language, unrelated trending tags, or more than 8 hashtags.
 """.strip()
     prompt = f"""
 Strategy title: {draft.title}
@@ -70,8 +95,6 @@ Verified backtest metrics:
 {compact_json(artifact.metrics)}
 
 Allowed metric keys: {sorted(ALLOWED_METRICS)}
-Slide purpose: 1 hook and exact hypothesis; 2 readable rules; 3 verified result;
-4 honest interpretation and invitation to test the idea in PocketQuant.
 """.strip()
     value = gateway.json_response(
         instructions=instructions,
@@ -87,7 +110,8 @@ Slide purpose: 1 hook and exact hypothesis; 2 readable rules; 3 verified result;
         for token in PERCENT_RE.findall(draft.litescript)
     }
     slides = []
-    for raw in raw_slides:
+    expected_metrics = (None, "total_return_pct", None, None)
+    for index, raw in enumerate(raw_slides):
         if not isinstance(raw, dict):
             raise ValueError("Every slide must be an object.")
         metric = raw.get("metric") or None
@@ -100,8 +124,14 @@ Slide purpose: 1 hook and exact hypothesis; 2 readable rules; 3 verified result;
             metric=metric,
             metric_label=str(raw.get("metric_label", "")).strip()[:38],
         )
-        if not slide.title or not slide.body:
-            raise ValueError("Every slide needs a title and body.")
+        if not slide.title:
+            raise ValueError("Every slide needs a title.")
+        if index in {0, 2} and not slide.body:
+            raise ValueError(f"Slide {index + 1} needs a body.")
+        if slide.metric != expected_metrics[index]:
+            raise ValueError(
+                f"Slide {index + 1} must use metric {expected_metrics[index]!r}."
+            )
         body_percentages = {
             token.replace(",", ".").lstrip("+")
             for token in PERCENT_RE.findall(slide.body)
@@ -112,10 +142,57 @@ Slide purpose: 1 hook and exact hypothesis; 2 readable rules; 3 verified result;
                 "verified metric token nor a literal strategy parameter."
             )
         slides.append(slide)
-    caption = str(value.get("caption", "")).strip()
+    caption = ensure_caption_hashtags(
+        str(value.get("caption", "")).strip(),
+        strategy_text=f"{draft.title}\n{draft.thesis}\n{draft.litescript}",
+    )
     if not caption:
         raise ValueError("Carousel response omitted its caption.")
     return CarouselPlan(caption=caption, slides=tuple(slides))
+
+
+def ensure_caption_hashtags(caption: str, *, strategy_text: str = "") -> str:
+    """Return a concise caption whose final line has 5-8 relevant hashtags."""
+    caption = caption.strip()
+    if not caption:
+        return ""
+
+    existing = HASHTAG_RE.findall(caption)
+    prose = HASHTAG_RE.sub("", caption)
+    prose = re.sub(r"[ \t]+\n", "\n", prose)
+    prose = re.sub(r"\n{3,}", "\n\n", prose).strip()
+
+    candidates = [*CORE_HASHTAGS, *existing]
+    source = strategy_text.lower()
+    contextual = (
+        ("btc", "#Bitcoin"),
+        ("bitcoin", "#Bitcoin"),
+        ("eth", "#Ethereum"),
+        ("ethereum", "#Ethereum"),
+        ("gc_f", "#Gold"),
+        ("gold", "#Gold"),
+        ("rsi", "#RSI"),
+        ("sma", "#SMA"),
+        ("ema", "#EMA"),
+        ("trendline", "#Trendlines"),
+    )
+    candidates.extend(tag for needle, tag in contextual if needle in source)
+    candidates.extend(("#QuantResearch", "#StrategyTesting", "#HistoricalSimulation"))
+
+    tags: list[str] = []
+    seen: set[str] = set()
+    for tag in candidates:
+        key = tag.casefold()
+        if key in seen:
+            continue
+        seen.add(key)
+        tags.append(tag)
+        if len(tags) == 8:
+            break
+
+    if len(tags) < 5:
+        raise ValueError("Caption hashtag normalization produced fewer than 5 tags.")
+    return f"{prose}\n\n{' '.join(tags)}"
 
 
 def _font(size: int, *, bold: bool = False) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
@@ -129,6 +206,24 @@ def _font(size: int, *, bold: bool = False) -> ImageFont.FreeTypeFont | ImageFon
         except OSError:
             continue
     return ImageFont.load_default()
+
+
+def _font_to_width(
+    draw: ImageDraw.ImageDraw,
+    text: str,
+    *,
+    max_width: int,
+    start_size: int,
+    min_size: int,
+    bold: bool = False,
+) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
+    """Choose the largest font that keeps a single-line value inside its box."""
+    for size in range(start_size, min_size - 1, -2):
+        font = _font(size, bold=bold)
+        box = draw.textbbox((0, 0), text, font=font)
+        if box[2] - box[0] <= max_width:
+            return font
+    return _font(min_size, bold=bold)
 
 
 def _wrap(draw: ImageDraw.ImageDraw, text: str, font: Any, width: int) -> list[str]:
@@ -185,9 +280,9 @@ def render_carousel(
         if idx == 1:
             _render_hook(image, slide, metrics, strategy_title)
         elif idx == 2:
-            _render_rules(image, slide, source_images[-1] if source_images else None)
-        elif idx == 3:
             _render_results(image, slide, metrics, source_images[0] if source_images else None)
+        elif idx == 3:
+            _render_rules(image, slide, source_images[-1] if source_images else None)
         else:
             _render_close(image, slide, metrics)
         _header(image, idx)
@@ -285,7 +380,7 @@ def _render_hook(
     strategy_title: str,
 ) -> None:
     draw = ImageDraw.Draw(image)
-    draw.text((70, 160), "TODAY'S BACKTEST", font=_font(23, bold=True), fill=CYAN)
+    draw.text((70, 160), "STRATEGY OF THE DAY", font=_font(23, bold=True), fill=CYAN)
     y = _text_lines(
         draw,
         slide.title,
@@ -298,28 +393,17 @@ def _render_hook(
         max_lines=3,
     )
     y += 30
-    _text_lines(draw, slide.body, xy=(74, y), width=850, size=31, fill=SOFT, spacing=14, max_lines=4)
+    _text_lines(draw, slide.body, xy=(74, y), width=850, size=31, fill=SOFT, spacing=14, max_lines=3)
 
     # A sharp visual anchor that makes the first slide recognizable in-feed.
     draw.text((710, 650), "PQ", font=_font(250, bold=True), fill="#151f42")
     draw.line((72, 710, 635, 710), fill=ACCENT, width=8)
-    draw.text((72, 748), strategy_title.upper()[:54], font=_font(24, bold=True), fill="#cdd4e6")
+    draw.text((72, 748), "NO RESULT YET.", font=_font(24, bold=True), fill="#cdd4e6")
 
-    _metric_card(
-        draw,
-        (70, 940, 365, 1075),
-        label="Return",
-        value=_metric_text("total_return_pct", metrics),
-        color=_metric_color("total_return_pct", metrics),
-    )
-    _metric_card(
-        draw, (392, 940, 687, 1075), label="Trades", value=_metric_text("total_trades", metrics)
-    )
-    _metric_card(
-        draw, (714, 940, 1009, 1075), label="Drawdown", value=_metric_text("max_drawdown_pct", metrics), color=RED
-    )
-    draw.rounded_rectangle((70, 1110, 1009, 1235), radius=26, fill="#5d72ff")
-    draw.text((102, 1137), "ONE IDEA  →  EXACT RULES  →  ONE REPRODUCIBLE RESULT", font=_font(25, bold=True), fill=WHITE)
+    draw.rounded_rectangle((70, 920, 1010, 1195), radius=34, fill=ACCENT)
+    draw.text((108, 965), "GUESS THE RESULT", font=_font(47, bold=True), fill=WHITE)
+    draw.text((108, 1042), "Write it in the comments", font=_font(36, bold=True), fill="#e4e8ff")
+    draw.text((108, 1098), "before you swipe.", font=_font(36, bold=True), fill="#e4e8ff")
 
 
 def _chart_card(image: Image.Image, source_path: Path | None, box: tuple[int, int, int, int]) -> None:
@@ -335,12 +419,12 @@ def _chart_card(image: Image.Image, source_path: Path | None, box: tuple[int, in
 
 def _render_rules(image: Image.Image, slide: Slide, chart_path: Path | None) -> None:
     draw = ImageDraw.Draw(image)
-    draw.text((70, 154), "THE RULES", font=_font(23, bold=True), fill=AMBER)
+    draw.text((70, 154), "QUICK READ", font=_font(23, bold=True), fill=AMBER)
     _text_lines(draw, slide.title, xy=(70, 202), width=900, size=62, fill=WHITE, bold=True, spacing=8, max_lines=2)
     _chart_card(image, chart_path, (70, 390, 1010, 935))
     draw.rounded_rectangle((70, 970, 1010, 1235), radius=28, fill=PANEL, outline="#27324c", width=2)
     draw.ellipse((101, 1010, 131, 1040), fill=AMBER)
-    _text_lines(draw, slide.body, xy=(154, 1004), width=810, size=29, fill="#dbe1ef", spacing=13, max_lines=5)
+    _text_lines(draw, slide.body, xy=(154, 1004), width=810, size=31, fill="#dbe1ef", spacing=14, max_lines=3)
 
 
 def _render_results(
@@ -350,24 +434,31 @@ def _render_results(
     equity_path: Path | None,
 ) -> None:
     draw = ImageDraw.Draw(image)
-    draw.text((70, 154), "VERIFIED RESULT", font=_font(23, bold=True), fill=CYAN)
-    _text_lines(draw, slide.title, xy=(70, 202), width=900, size=58, fill=WHITE, bold=True, spacing=8, max_lines=2)
+    draw.text((70, 154), "RESULT", font=_font(23, bold=True), fill=CYAN)
+    return_text = _metric_text("total_return_pct", metrics)
     draw.text(
-        (70, 350),
-        _metric_text("total_return_pct", metrics),
-        font=_font(112, bold=True),
+        (70, 210),
+        return_text,
+        font=_font_to_width(
+            draw,
+            return_text,
+            max_width=490,
+            start_size=112,
+            min_size=76,
+            bold=True,
+        ),
         fill=_metric_color("total_return_pct", metrics),
     )
-    draw.text((75, 470), "HISTORICAL TOTAL RETURN", font=_font(20, bold=True), fill="#7f8aa5")
-    _metric_card(draw, (600, 336, 790, 475), label="Trades", value=_metric_text("total_trades", metrics))
-    _metric_card(draw, (815, 336, 1010, 475), label="Win rate", value=_metric_text("win_rate_pct", metrics), color=AMBER)
-    _chart_card(image, equity_path, (70, 535, 1010, 1005))
-    _text_lines(draw, slide.body, xy=(72, 1045), width=920, size=27, fill=SOFT, spacing=12, max_lines=4)
+    draw.text((75, 330), "HISTORICAL TOTAL RETURN", font=_font(20, bold=True), fill="#7f8aa5")
+    _metric_card(draw, (600, 200, 790, 339), label="Trades", value=_metric_text("total_trades", metrics))
+    _metric_card(draw, (815, 200, 1010, 339), label="Win rate", value=_metric_text("win_rate_pct", metrics), color=AMBER)
+    _chart_card(image, equity_path, (70, 390, 1010, 970))
+    _text_lines(draw, slide.title, xy=(72, 1025), width=920, size=52, fill=WHITE, bold=True, spacing=10, max_lines=3)
 
 
 def _render_close(image: Image.Image, slide: Slide, metrics: dict[str, Any]) -> None:
     draw = ImageDraw.Draw(image)
-    draw.text((70, 154), "THE HONEST READ", font=_font(23, bold=True), fill=AMBER)
+    draw.text((70, 154), "BUILD THE NEXT VERSION", font=_font(23, bold=True), fill=AMBER)
     y = _text_lines(draw, slide.title, xy=(70, 210), width=900, size=72, fill=WHITE, bold=True, spacing=10, max_lines=3)
     y += 30
     if slide.metric:
@@ -380,9 +471,9 @@ def _render_close(image: Image.Image, slide: Slide, metrics: dict[str, Any]) -> 
         )
         draw.text((100, y + 101), (slide.metric_label or slide.metric).upper(), font=_font(17, bold=True), fill="#7f8aa5")
         y += 205
-    y = _text_lines(draw, slide.body, xy=(74, y), width=860, size=34, fill="#dce2f0", spacing=17, max_lines=6)
+    y = _text_lines(draw, slide.body, xy=(74, y), width=860, size=36, fill="#dce2f0", spacing=17, max_lines=3)
     cta_y = max(925, y + 65)
     draw.rounded_rectangle((70, cta_y, 1010, cta_y + 205), radius=34, fill=ACCENT)
-    draw.text((108, cta_y + 35), "WHAT WOULD YOU CHANGE?", font=_font(30, bold=True), fill="#dbe1ff")
-    draw.text((108, cta_y + 85), "Describe it. Backtest it. Inspect every rule.", font=_font(36, bold=True), fill=WHITE)
-    draw.text((108, cta_y + 145), "POCKETQUANT", font=_font(21, bold=True), fill="#cbd3ff")
+    draw.text((108, cta_y + 35), "JOIN THE WAITLIST", font=_font(34, bold=True), fill="#dbe1ff")
+    draw.text((108, cta_y + 91), "Link in bio", font=_font(46, bold=True), fill=WHITE)
+    draw.text((108, cta_y + 153), "POCKETQUANT", font=_font(21, bold=True), fill="#cbd3ff")

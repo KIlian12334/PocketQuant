@@ -77,7 +77,7 @@ class CoinbaseWebsocketPaperEngine:
             "error": "",
             "product_id": "",
             "interval": "",
-            "update_frequency_ms": 250,
+            "update_frequency_ms": 30_000,
             "latest_price": np.nan,
             "best_bid": np.nan,
             "best_ask": np.nan,
@@ -113,6 +113,7 @@ class CoinbaseWebsocketPaperEngine:
         interval: str,
         candle_limit: int,
         order_book_depth: int,
+        evaluation_interval_seconds: float,
     ) -> dict:
         if isinstance(strategy_payload, str):
             strategy_payload = json.loads(strategy_payload)
@@ -123,6 +124,7 @@ class CoinbaseWebsocketPaperEngine:
             "interval": str(interval).strip(),
             "candle_limit": int(candle_limit),
             "order_book_depth": int(order_book_depth),
+            "evaluation_interval_seconds": max(1.0, float(evaluation_interval_seconds)),
         }
         if normalized["interval"] not in coinbase_live.COINBASE_INTERVAL_TO_PANDAS_FREQ:
             supported = ", ".join(coinbase_live.COINBASE_INTERVAL_TO_PANDAS_FREQ)
@@ -139,6 +141,7 @@ class CoinbaseWebsocketPaperEngine:
                 "interval": config["interval"],
                 "candle_limit": config["candle_limit"],
                 "order_book_depth": config["order_book_depth"],
+                "evaluation_interval_seconds": config["evaluation_interval_seconds"],
             },
             sort_keys=True,
         )
@@ -150,6 +153,7 @@ class CoinbaseWebsocketPaperEngine:
         interval: str,
         candle_limit: int = 300,
         order_book_depth: int = 10,
+        evaluation_interval_seconds: float = 30.0,
     ):
         config = self._normalize_config(
             strategy_payload,
@@ -157,6 +161,7 @@ class CoinbaseWebsocketPaperEngine:
             interval,
             candle_limit,
             order_book_depth,
+            evaluation_interval_seconds,
         )
         signature = self._config_to_signature(config)
 
@@ -184,6 +189,7 @@ class CoinbaseWebsocketPaperEngine:
                     "status": "starting",
                     "product_id": config["product_id"],
                     "interval": config["interval"],
+                    "update_frequency_ms": int(config["evaluation_interval_seconds"] * 1000),
                 }
             )
             self._thread = threading.Thread(
@@ -236,11 +242,17 @@ class CoinbaseWebsocketPaperEngine:
             try:
                 self._run_session(generation, config, stop_event)
             except Exception as exc:
+                error_text = f"{exc}\n\n{traceback.format_exc()}"
                 self._update_state(
                     generation,
                     status="error",
                     connected=False,
-                    error=f"{exc}\n\n{traceback.format_exc()}",
+                    error=error_text,
+                )
+                print(
+                    f"Coinbase engine error for {config.get('product_id')} "
+                    f"{config.get('interval')}: {error_text}",
+                    flush=True,
                 )
             if stop_event.is_set():
                 break
@@ -291,6 +303,7 @@ class CoinbaseWebsocketPaperEngine:
         processed_trade_count = 0
         processed_message_count = 0
         evaluation_count = 1
+        last_evaluation_monotonic = time.monotonic()
         last_trade_time = None
         latest_price = float(latest_snapshot.get("price") or evaluation["latest_price"] or np.nan)
         price_change_24h_pct = float(latest_snapshot.get("price_percentage_change_24h") or np.nan)
@@ -449,6 +462,22 @@ class CoinbaseWebsocketPaperEngine:
 
                     if not new_trade_applied:
                         continue
+
+                    self._update_state(
+                        generation,
+                        status="connected",
+                        connected=True,
+                        latest_price=latest_price,
+                        processed_trade_count=processed_trade_count,
+                        last_trade_time=last_trade_time,
+                    )
+                    now_monotonic = time.monotonic()
+                    if (
+                        now_monotonic - last_evaluation_monotonic
+                        < float(config["evaluation_interval_seconds"])
+                    ):
+                        continue
+                    last_evaluation_monotonic = now_monotonic
 
                     evaluation_count += 1
                     evaluation = self._evaluate_strategy(
@@ -713,6 +742,7 @@ class CoinbaseMultiStrategyManager:
         portfolio_name: str = "",
         library_id: str = "",
         deployment_id: str | None = None,
+        evaluation_interval_seconds: float = 30.0,
     ) -> str:
         resolved_deployment_id = str(deployment_id or uuid.uuid4().hex)
         created_at = _utc_now_timestamp()
@@ -738,6 +768,7 @@ class CoinbaseMultiStrategyManager:
                 "interval": str(interval).strip(),
                 "candle_limit": int(candle_limit),
                 "order_book_depth": int(order_book_depth),
+                "evaluation_interval_seconds": max(1.0, float(evaluation_interval_seconds)),
                 "deployed_at": created_at,
                 "active": True,
             }
@@ -749,6 +780,7 @@ class CoinbaseMultiStrategyManager:
             interval,
             candle_limit=candle_limit,
             order_book_depth=order_book_depth,
+            evaluation_interval_seconds=evaluation_interval_seconds,
         )
         return resolved_deployment_id
 
@@ -776,6 +808,7 @@ class CoinbaseMultiStrategyManager:
                 meta["interval"],
                 candle_limit=int(meta["candle_limit"]),
                 order_book_depth=int(meta["order_book_depth"]),
+                evaluation_interval_seconds=float(meta.get("evaluation_interval_seconds", 30.0)),
             )
         else:
             engine.stop()

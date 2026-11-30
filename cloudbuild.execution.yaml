@@ -1,0 +1,30 @@
+steps:
+  - name: gcr.io/cloud-builders/docker
+    args:
+      - build
+      - -f
+      - Dockerfile.execution
+      - -t
+      - europe-west1-docker.pkg.dev/$PROJECT_ID/cloud-run-source-deploy/pocketquant/execution:$BUILD_ID
+      - .
+  - name: europe-west1-docker.pkg.dev/$PROJECT_ID/cloud-run-source-deploy/pocketquant/execution:$BUILD_ID
+    entrypoint: python
+    args:
+      - -c
+      - |
+        import py_compile
+        for path in (
+            "/app/cloud_persistence.py",
+            "/app/execution_control.py",
+            "/app/execution_worker.py",
+            "/app/coinbase_live.py",
+            "/app/coinbase_ws_engine.py",
+            "/app/price_action_features.py",
+        ):
+            py_compile.compile(path, doraise=True)
+  - name: gcr.io/cloud-builders/docker
+    args:
+      - push
+      - europe-west1-docker.pkg.dev/$PROJECT_ID/cloud-run-source-deploy/pocketquant/execution:$BUILD_ID
+images:
+  - europe-west1-docker.pkg.dev/$PROJECT_ID/cloud-run-source-deploy/pocketquant/execution:$BUILD_ID

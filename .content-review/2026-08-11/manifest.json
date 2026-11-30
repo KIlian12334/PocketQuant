@@ -1,0 +1,134 @@
+{
+  "status": "ready",
+  "run_date": "2026-08-11",
+  "created_at": "2026-08-11T12:20:00.204162+00:00",
+  "attempt": 1,
+  "model": "gpt-5.6-sol",
+  "strategy": {
+    "title": "Daily BTC-Confirmed ETH Relative-Recovery Backtest — 2026-08-11, Attempt 1",
+    "thesis": "Test the historical hypothesis that ETH may enter a relative-recovery phase when both BTC and ETH have positive daily moving-average regimes and the ETH/BTC ratio crosses upward through a neutralized z-score threshold.",
+    "complexity": "portfolio",
+    "litescript": "use BTCUSD, 1d as btc\neth = asset(ETHUSD, 1d)\nbtc_fast = sma(btc, 50)\nbtc_slow = sma(btc, 200)\neth_fast = sma(eth, 50)\neth_slow = sma(eth, 200)\neth_btc_ratio = close(eth) / close(btc)\nrelative_z = zscore(eth_btc_ratio, 60)\nbtc_regime = btc_fast > btc_slow\neth_regime = eth_fast > eth_slow\nratio_recovery = cross_above(relative_z, -1)\nratio_stretched = cross_above(relative_z, 1)\neth_regime_break = cross_below(eth_fast, eth_slow)\nentry = btc_regime & eth_regime & ratio_recovery\nexit = ratio_stretched | eth_regime_break\ndirection = long\nexecution = close(eth)\nrisk: stop = 5%, once_per_setup"
+  },
+  "compiled_strategy": {
+    "strategy_id": "quant_script_strategy",
+    "direction": "long",
+    "features": {
+      "1d_ETH-USD_inline_formula_1": "formula(expression=\"[(1d_ETH-USD_close) / (1d_BTC-USD_close)]\")",
+      "1d_ETH-USD_relative_z": "zscore(source=(1d_ETH-USD_inline_formula_1); lookback=60)"
+    },
+    "comparisons": [
+      {
+        "id": 1,
+        "class": "1",
+        "field_a": "(1d_BTC-USD_sma-50)",
+        "operator": ">",
+        "field_b": "(1d_BTC-USD_sma-200)",
+        "cross": false
+      },
+      {
+        "id": 2,
+        "class": "2",
+        "field_a": "(1d_ETH-USD_sma-50)",
+        "operator": ">",
+        "field_b": "(1d_ETH-USD_sma-200)",
+        "cross": false
+      },
+      {
+        "id": 3,
+        "class": "3",
+        "field_a": "(1d_ETH-USD_relative_z)",
+        "operator": ">",
+        "field_b": -1,
+        "cross": true
+      },
+      {
+        "id": 4,
+        "class": "4",
+        "field_a": "(1d_ETH-USD_relative_z)",
+        "operator": ">",
+        "field_b": 1,
+        "cross": true
+      },
+      {
+        "id": 5,
+        "class": "5",
+        "field_a": "(1d_ETH-USD_sma-50)",
+        "operator": "<",
+        "field_b": "(1d_ETH-USD_sma-200)",
+        "cross": true
+      }
+    ],
+    "entry_if": [
+      [
+        "(1)_true",
+        "(2)_true",
+        "(3)_true"
+      ]
+    ],
+    "pause_if": [],
+    "exit_if": [
+      "(4)_true",
+      "(5)_true"
+    ],
+    "risk_management": {
+      "stop_loss_pct": 5.0
+    },
+    "execution_price_col": "1d_ETH-USD_close",
+    "max_trades_per_setup": 1
+  },
+  "metrics": {
+    "start_equity": 10000.0,
+    "final_equity": 12356.18,
+    "total_return_pct": 23.5618,
+    "max_drawdown_pct": -15.1648,
+    "total_trades": 35,
+    "win_rate_pct": 65.7143,
+    "sharpe": 0.2956
+  },
+  "caption": "A daily historical simulation of an ETH relative-recovery idea: require BTC and ETH to hold a 50-day average above a 200-day average, then watch the 60-day ETH/BTC z-score recover through -1. Exit at the upper threshold, an ETH trend break, or the defined stop. This is a backtest, not real execution or a trade recommendation. Past performance does not guarantee future results.",
+  "carousel_plan": {
+    "caption": "A daily historical simulation of an ETH relative-recovery idea: require BTC and ETH to hold a 50-day average above a 200-day average, then watch the 60-day ETH/BTC z-score recover through -1. Exit at the upper threshold, an ETH trend break, or the defined stop. This is a backtest, not real execution or a trade recommendation. Past performance does not guarantee future results.",
+    "slides": [
+      {
+        "eyebrow": "THE QUESTION",
+        "title": "Can BTC confirm an ETH comeback?",
+        "body": "The backtest asks whether ETH may enter a relative-recovery phase when both BTC and ETH are trending up—and the ETH/BTC ratio starts recovering from weakness.",
+        "metric": null,
+        "metric_label": ""
+      },
+      {
+        "eyebrow": "THE RULES",
+        "title": "Trend first. Recovery second.",
+        "body": "BTC and ETH each need their 50-day average above the 200-day. Enter ETH when the 60-day ETH/BTC z-score crosses above -1. Exit above +1, on an ETH trend break, or at the 5% stop. One entry per setup.",
+        "metric": "total_trades",
+        "metric_label": "Historical trades"
+      },
+      {
+        "eyebrow": "VERIFIED BACKTEST",
+        "title": "Positive finish. Messy path.",
+        "body": "The historical simulation ended ahead, but the equity curve peaked earlier and gave back part of its gains. These are modeled daily-close fills—not live execution.",
+        "metric": "total_return_pct",
+        "metric_label": "Backtest total return"
+      },
+      {
+        "eyebrow": "THE HONEST READ",
+        "title": "Promising idea. Weak smoothness.",
+        "body": "The Sharpe was low, and the drawdown was meaningful. This is a starting point, not a verdict. Rebuild it in PocketQuant and test tougher assumptions.",
+        "metric": "max_drawdown_pct",
+        "metric_label": "Maximum drawdown"
+      }
+    ]
+  },
+  "slides": [
+    "daily/2026-08-11/slides/slide_1.png",
+    "daily/2026-08-11/slides/slide_2.png",
+    "daily/2026-08-11/slides/slide_3.png",
+    "daily/2026-08-11/slides/slide_4.png"
+  ],
+  "evidence": [
+    "daily/2026-08-11/evidence/equity.png",
+    "daily/2026-08-11/evidence/chart_suite.png"
+  ],
+  "failures_before_success": []
+}

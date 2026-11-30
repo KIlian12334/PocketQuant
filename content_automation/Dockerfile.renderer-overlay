@@ -1,0 +1,6 @@
+ARG BASE_IMAGE=europe-west1-docker.pkg.dev/pocketquant-content-20260810/content-jobs/pocketquant-content:321d95a9-6a66-4f8c-98f0-b4135c73f0f8
+FROM ${BASE_IMAGE}
+
+# Keep the previously verified engine snapshot and update only presentation.
+COPY content_automation/carousel.py /job/content_automation/carousel.py
+COPY content_automation/carousel_regenerator_job.py /job/content_automation/carousel_regenerator_job.py

@@ -2025,7 +2025,8 @@ MAX_DRAWDOWN_PCT = 100.0   # peak-to-trough DD in percent
 MAX_OPEN_TRADES = 5
 MAX_TRADES_PER_SETUP = 3
 SAFETY_FACTOR = 0.5        # only use <= 50% of free margin
-MAX_RISK_PER_TRADE = 0.02  # 2% equity risk budget per trade
+MAX_RISK_PER_TRADE = 0.005  # conservative 0.5% equity risk budget per trade
+MAX_POSITION_SIZE_PCT = 10.0  # cap each entry's notional at 10% of equity
 
 # Instrument sizing
 CONTRACT_MULTIPLIER = 1.0   # adjust for your product
@@ -2168,6 +2169,13 @@ def new_trade(trade_id, entry_i, entry_price, qty, sl_price, tp_price, trailing_
 # ============================================================
 def run_backtest(all_data_df: pd.DataFrame, strategy_payload=None):
     strategy = parse_strategy_payload(strategy_payload) if strategy_payload is not None else {}
+    risk_management = strategy.get("risk_management", {}) if isinstance(strategy, dict) else {}
+    risk_per_trade_pct = float(risk_management.get("risk_per_trade_pct", MAX_RISK_PER_TRADE * 100.0))
+    max_position_size_pct = float(risk_management.get("max_position_size_pct", MAX_POSITION_SIZE_PCT))
+    if not 0 < risk_per_trade_pct <= 5:
+        raise ValueError("risk_per_trade_pct must be greater than 0 and at most 5.")
+    if not 0 < max_position_size_pct <= 100:
+        raise ValueError("max_position_size_pct must be greater than 0 and at most 100.")
     active_conditions = strategy.get("active_conditions", {}) if isinstance(strategy, dict) else {}
     has_runtime_buy = has_active_condition_groups(active_conditions, "buy")
     has_runtime_exit = has_active_condition_groups(active_conditions, "exit")
@@ -2284,12 +2292,15 @@ def run_backtest(all_data_df: pd.DataFrame, strategy_payload=None):
         open_pnl = calc_open_pnl(mark_price)
         equity = cash + open_pnl
 
-        risk_budget = max(0.0, equity * float(MAX_RISK_PER_TRADE))
+        risk_budget = max(0.0, equity * (risk_per_trade_pct / 100.0))
         risk_per_unit = sl_dist * CONTRACT_MULTIPLIER
         if risk_per_unit <= 0:
             return False
 
         qty = risk_budget / risk_per_unit
+        max_position_notional = max(0.0, equity * (max_position_size_pct / 100.0))
+        max_position_qty = max_position_notional / (entry_px * CONTRACT_MULTIPLIER)
+        qty = min(qty, max_position_qty)
         if not np.isfinite(qty) or qty <= 0:
             return False
 

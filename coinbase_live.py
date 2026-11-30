@@ -5,6 +5,8 @@ from typing import Any
 import pandas as pd
 import requests
 
+import price_action_features
+
 
 COINBASE_API_BASE_URL = "https://api.coinbase.com/api/v3/brokerage"
 COINBASE_PUBLIC_HEADERS = {
@@ -252,6 +254,10 @@ def apply_strategy_to_market_data(
     all_data_df = backtester.calculate_indicators_without_lookback(
         all_data_df,
         backtester.indicators_without_lookback,
+    )
+    all_data_df = price_action_features.compile_features(
+        all_data_df,
+        strategy.get("features", {}),
     )
     all_data_df = backtester.append_numeric_fields_to_all_data(all_data_df, results_df)
     all_data_df = backtester.append_comparison_booleans(all_data_df, results_df)

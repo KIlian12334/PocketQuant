@@ -1,0 +1,11 @@
+{
+  "name": "pocketquant-billing-guard",
+  "private": true,
+  "version": "1.0.0",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "dependencies": {
+    "@google-cloud/billing": "^4.0.0"
+  }
+}

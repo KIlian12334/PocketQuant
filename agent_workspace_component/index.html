@@ -1,0 +1,954 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <style>
+    :root {
+      color-scheme: light;
+      font-family: Inter, ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      color: #17202a;
+      --line: #d9dfe6;
+      --muted: #6e7884;
+      --surface: #ffffff;
+      --canvas: #f5f7f8;
+      --ink: #18212b;
+    }
+
+    * { box-sizing: border-box; }
+    html, body { width: 100%; height: 100%; margin: 0; overflow: hidden; }
+    body { min-height: 680px; background: var(--canvas); }
+    button { font: inherit; }
+
+    .shell {
+      width: 100%;
+      height: 100vh;
+      min-height: 680px;
+      max-height: 720px;
+      display: grid;
+      grid-template-rows: 66px minmax(0, 1fr);
+      overflow: hidden;
+      border: 1px solid #d6dce3;
+      border-radius: 7px;
+      background: var(--canvas);
+    }
+
+    .toolbar {
+      min-width: 0;
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      padding: 0 12px;
+      border-bottom: 1px solid var(--line);
+      background: rgba(255, 255, 255, .97);
+      box-shadow: 0 1px 0 rgba(23, 32, 42, .025);
+      z-index: 10;
+    }
+
+    .brand { min-width: 132px; flex: 0 0 auto; }
+    .brand strong { display: block; font-size: 13px; line-height: 1.15; font-weight: 780; }
+    .brand span { display: block; margin-top: 3px; color: var(--muted); font-size: 10px; font-weight: 600; }
+
+    .add-group {
+      min-width: 0;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      overflow-x: auto;
+      scrollbar-width: none;
+    }
+    .add-group::-webkit-scrollbar { display: none; }
+
+    .tool-button {
+      flex: 0 0 auto;
+      height: 34px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      padding: 0 9px;
+      border: 1px solid #cfd6de;
+      border-radius: 6px;
+      background: #fff;
+      color: #26313c;
+      font-size: 10px;
+      font-weight: 730;
+      cursor: pointer;
+      transition: border-color 120ms ease, background 120ms ease, transform 120ms ease;
+    }
+    .tool-button:hover { border-color: #9da9b5; background: #f7f9fa; }
+    .tool-button:active { transform: translateY(1px); }
+    .tool-button .plus { color: #63707c; font-size: 14px; line-height: 1; }
+    .shell.read-only .add-group { opacity: .42; pointer-events: none; }
+    .shell.read-only .delete,
+    .shell.read-only .port { display: none; }
+    .shell.read-only .node-head { cursor: pointer; }
+
+    .view-tools {
+      flex: 0 0 auto;
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      margin-left: auto;
+      padding-left: 10px;
+      border-left: 1px solid #e2e6eb;
+    }
+    .view-button { width: 34px; padding: 0; font-size: 13px; }
+    .fit-button { width: auto; min-width: 42px; padding: 0 8px; font-size: 10px; }
+    .zoom-readout { width: 40px; color: var(--muted); text-align: center; font-size: 9px; font-weight: 700; }
+
+    .canvas {
+      position: relative;
+      min-height: 0;
+      overflow: hidden;
+      touch-action: none;
+      cursor: grab;
+      background-color: var(--canvas);
+      background-image:
+        linear-gradient(rgba(119, 131, 143, .105) 1px, transparent 1px),
+        linear-gradient(90deg, rgba(119, 131, 143, .105) 1px, transparent 1px);
+      background-size: 24px 24px;
+    }
+    .canvas.panning { cursor: grabbing; }
+
+    .world {
+      position: absolute;
+      inset: 0 auto auto 0;
+      width: 12000px;
+      height: 8000px;
+      transform-origin: 0 0;
+      will-change: transform;
+    }
+
+    .edges {
+      position: absolute;
+      inset: 0;
+      width: 12000px;
+      height: 8000px;
+      overflow: visible;
+      pointer-events: none;
+    }
+    .edge-shadow, .edge {
+      fill: none;
+      vector-effect: non-scaling-stroke;
+    }
+    .edge-shadow { stroke: rgba(255, 255, 255, .94); stroke-width: 5; }
+    .edge { stroke: #82909d; stroke-width: 2; marker-end: url(#arrowhead); }
+    .edge.complete { stroke: #16806f; }
+    .edge.running { stroke: #2f6ea8; stroke-dasharray: 6 4; }
+    .edge.failed { stroke: #b64942; }
+    .preview-edge { fill: none; stroke: #13796f; stroke-width: 2; stroke-dasharray: 6 4; vector-effect: non-scaling-stroke; }
+
+    .node {
+      position: absolute;
+      width: 224px;
+      height: 138px;
+      overflow: visible;
+      border: 1px solid #ccd4dc;
+      border-top: 3px solid var(--accent);
+      border-radius: 7px;
+      background: var(--surface);
+      box-shadow: 0 8px 22px rgba(31, 43, 54, .09);
+      user-select: none;
+      transition: box-shadow 120ms ease, border-color 120ms ease;
+      cursor: pointer;
+    }
+    .node:hover { box-shadow: 0 11px 27px rgba(31, 43, 54, .13); }
+    .node.selected {
+      border-color: #26313c;
+      box-shadow: 0 0 0 2px rgba(38, 49, 60, .16), 0 12px 28px rgba(31, 43, 54, .13);
+    }
+    .node.connecting { box-shadow: 0 0 0 3px rgba(19, 121, 111, .2), 0 12px 28px rgba(31, 43, 54, .13); }
+
+    .node-head {
+      height: 50px;
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      padding: 8px 9px 7px 10px;
+      border-bottom: 1px solid #edf0f3;
+      cursor: grab;
+    }
+    .node-head:active { cursor: grabbing; }
+    .node-icon {
+      width: 27px;
+      height: 27px;
+      flex: 0 0 auto;
+      display: grid;
+      place-items: center;
+      border-radius: 5px;
+      background: var(--soft);
+      color: var(--accent);
+      font-size: 10px;
+      font-weight: 850;
+    }
+    .node-heading { min-width: 0; flex: 1; }
+    .node-title { overflow: hidden; color: var(--ink); font-size: 12px; font-weight: 790; text-overflow: ellipsis; white-space: nowrap; }
+    .node-type { margin-top: 2px; color: #7c8792; font-size: 8px; font-weight: 700; text-transform: uppercase; }
+    .delete {
+      width: 27px;
+      height: 27px;
+      flex: 0 0 auto;
+      padding: 0;
+      border: 0;
+      border-radius: 5px;
+      background: transparent;
+      color: #929ca7;
+      font-size: 17px;
+      line-height: 1;
+      cursor: pointer;
+    }
+    .delete:hover { background: #f1f3f5; color: #a13e38; }
+
+    .node-body { height: 85px; padding: 9px 11px 10px; }
+    .node-summary {
+      height: 35px;
+      display: -webkit-box;
+      overflow: hidden;
+      color: #596570;
+      font-size: 10px;
+      line-height: 1.45;
+      -webkit-box-orient: vertical;
+      -webkit-line-clamp: 2;
+    }
+    .status-pill {
+      min-width: 0;
+      max-width: 100%;
+      flex: 1 1 auto;
+      height: 22px;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      margin-top: 0;
+      padding: 0 8px;
+      overflow: hidden;
+      border: 1px solid #dfe4e9;
+      border-radius: 999px;
+      background: #f5f7f8;
+      color: #53606c;
+      font-size: 9px;
+      font-weight: 750;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .node-footer {
+      height: 22px;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      margin-top: 7px;
+    }
+    .inspect-button {
+      height: 22px;
+      flex: 0 0 auto;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      padding: 0 8px;
+      border: 1px solid #cfd6de;
+      border-radius: 5px;
+      background: #fff;
+      color: #34414d;
+      font-size: 9px;
+      font-weight: 780;
+      cursor: pointer;
+    }
+    .inspect-button:hover,
+    .inspect-button:focus-visible {
+      border-color: var(--accent);
+      background: var(--soft);
+      color: var(--accent);
+      outline: none;
+    }
+    .node.selected .inspect-button {
+      border-color: var(--accent);
+      color: var(--accent);
+    }
+    .status-dot { width: 6px; height: 6px; flex: 0 0 auto; border-radius: 50%; background: #8995a1; }
+    .status-pill.ready { border-color: #c7e0db; background: #eff8f5; color: #176f64; }
+    .status-pill.ready .status-dot { background: #16806f; }
+    .status-pill.complete { border-color: #baded4; background: #eaf7f2; color: #126b5e; }
+    .status-pill.complete .status-dot { background: #16806f; }
+    .status-pill.running { border-color: #c8dcef; background: #eef5fb; color: #285f91; }
+    .status-pill.running .status-dot { background: #3478b8; animation: pulse 1.2s ease-in-out infinite; }
+    .status-pill.waiting { border-color: #e0e4e8; background: #f5f6f7; color: #6d7883; }
+    .status-pill.failed { border-color: #ebc7c4; background: #fff1f0; color: #a23d36; }
+    .status-pill.failed .status-dot { background: #b64942; }
+    .status-pill.rejected { border-color: #ead8ad; background: #fff8e8; color: #85631c; }
+    .status-pill.rejected .status-dot { background: #b7841e; }
+    @keyframes pulse { 50% { opacity: .3; transform: scale(.75); } }
+
+    .port {
+      position: absolute;
+      top: 57px;
+      width: 15px;
+      height: 15px;
+      padding: 0;
+      border: 3px solid #fff;
+      border-radius: 50%;
+      background: var(--accent);
+      box-shadow: 0 0 0 1px #939eaa;
+      cursor: crosshair;
+    }
+    .port:hover { box-shadow: 0 0 0 3px rgba(22, 128, 111, .22); }
+    .port-in { left: -8px; }
+    .port-out { right: -8px; }
+
+    .empty-state {
+      position: absolute;
+      inset: 0;
+      z-index: 2;
+      display: grid;
+      place-items: center;
+      pointer-events: none;
+    }
+    .empty-card {
+      width: min(390px, calc(100% - 36px));
+      padding: 27px 25px;
+      border: 1px dashed #bac4ce;
+      border-radius: 7px;
+      background: rgba(255, 255, 255, .82);
+      text-align: center;
+      box-shadow: 0 10px 30px rgba(40, 52, 63, .055);
+    }
+    .empty-mark {
+      width: 38px;
+      height: 38px;
+      display: grid;
+      place-items: center;
+      margin: 0 auto 12px;
+      border-radius: 7px;
+      background: #e8f4f1;
+      color: #16796f;
+      font-size: 19px;
+      font-weight: 800;
+    }
+    .empty-card strong { display: block; color: #26313c; font-size: 14px; }
+    .empty-card span { display: block; margin-top: 5px; color: var(--muted); font-size: 11px; }
+
+    .connection-note {
+      position: absolute;
+      left: 50%;
+      bottom: 14px;
+      z-index: 8;
+      display: none;
+      transform: translateX(-50%);
+      padding: 7px 10px;
+      border: 1px solid #b8d9d3;
+      border-radius: 6px;
+      background: #f0f9f7;
+      color: #176f64;
+      box-shadow: 0 5px 14px rgba(33, 61, 57, .1);
+      font-size: 10px;
+      font-weight: 700;
+      pointer-events: none;
+    }
+    .connection-note.visible { display: block; }
+
+    @media (max-width: 850px) {
+      .toolbar { gap: 8px; padding: 0 9px; }
+      .brand { min-width: 92px; }
+      .brand span { display: none; }
+      .tool-button { padding: 0 8px; }
+      .view-tools { padding-left: 7px; }
+      .zoom-readout { display: none; }
+    }
+
+    @media (max-width: 560px) {
+      .shell { grid-template-rows: 58px minmax(0, 1fr); }
+      .brand { display: none; }
+      .view-tools { margin-left: 0; }
+      .fit-button { min-width: 36px; }
+    }
+  </style>
+</head>
+<body>
+  <main id="shell" class="shell">
+    <header class="toolbar">
+      <div class="brand"><strong>Pipeline map</strong><span>Research to execution</span></div>
+      <div class="add-group" aria-label="Add pipeline stage">
+        <button class="tool-button add-button" type="button" data-type="research"><span class="plus">+</span>Research</button>
+        <button class="tool-button add-button" type="button" data-type="strategy"><span class="plus">+</span>Strategy</button>
+        <button class="tool-button add-button" type="button" data-type="backtest"><span class="plus">+</span>Backtest</button>
+        <button class="tool-button add-button" type="button" data-type="paper_portfolio"><span class="plus">+</span>Paper</button>
+        <button class="tool-button add-button" type="button" data-type="live_portfolio"><span class="plus">+</span>Live</button>
+      </div>
+      <div class="view-tools" aria-label="Canvas view">
+        <button id="zoom-out" class="tool-button view-button" type="button" title="Zoom out" aria-label="Zoom out">-</button>
+        <span id="zoom-readout" class="zoom-readout">100%</span>
+        <button id="zoom-in" class="tool-button view-button" type="button" title="Zoom in" aria-label="Zoom in">+</button>
+        <button id="fit-view" class="tool-button fit-button" type="button" title="Fit pipeline to view">Fit</button>
+      </div>
+    </header>
+
+    <section id="canvas" class="canvas" aria-label="Agent pipeline canvas">
+      <div id="world" class="world">
+        <svg id="edges" class="edges" aria-hidden="true">
+          <defs>
+            <marker id="arrowhead" markerWidth="10" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="strokeWidth">
+              <path d="M0,0 L9,4 L0,8 Z" fill="context-stroke"></path>
+            </marker>
+          </defs>
+          <g id="edge-layer"></g>
+          <path id="preview-edge" class="preview-edge" visibility="hidden"></path>
+        </svg>
+        <div id="nodes"></div>
+      </div>
+      <div id="empty-state" class="empty-state">
+        <div class="empty-card">
+          <div class="empty-mark">+</div>
+          <strong>No agents in this workspace</strong>
+          <span>Add a stage above to start a pipeline.</span>
+        </div>
+      </div>
+      <div id="connection-note" class="connection-note">Choose the input of the next stage</div>
+    </section>
+  </main>
+
+  <script>
+    (() => {
+      "use strict";
+
+      const NODE_WIDTH = 224;
+      const NODE_HEIGHT = 138;
+      const PORT_Y = 64;
+      const WORLD_WIDTH = 12000;
+      const WORLD_HEIGHT = 8000;
+      const MIN_SCALE = 0.42;
+      const MAX_SCALE = 1.8;
+      const ALLOWED_TYPES = new Set(["research", "strategy", "backtest", "paper_portfolio", "live_portfolio"]);
+      const TYPE_META = {
+        research: { label: "Research", accent: "#16796f", soft: "#e8f5f2", icon: "R", summary: "Historical evidence and market diagnostics." },
+        strategy: { label: "Strategy", accent: "#8a6417", soft: "#faf2df", icon: "S", summary: "Executable LiteScript strategy rules." },
+        backtest: { label: "Backtest", accent: "#285f9e", soft: "#eaf1f9", icon: "B", summary: "Deterministic simulation and validation." },
+        paper_portfolio: { label: "Paper portfolio", accent: "#6d4c91", soft: "#f2ecf8", icon: "P", summary: "Capital allocation for paper execution." },
+        live_portfolio: { label: "Live portfolio", accent: "#b23a32", soft: "#faeceb", icon: "L", summary: "Guarded live execution portfolio." }
+      };
+
+      const canvas = document.getElementById("canvas");
+      const shell = document.getElementById("shell");
+      const world = document.getElementById("world");
+      const nodesLayer = document.getElementById("nodes");
+      const edgeLayer = document.getElementById("edge-layer");
+      const previewEdge = document.getElementById("preview-edge");
+      const emptyState = document.getElementById("empty-state");
+      const connectionNote = document.getElementById("connection-note");
+      const zoomReadout = document.getElementById("zoom-readout");
+
+      let graph = { nodes: [], edges: [] };
+      let selectedId = "";
+      let connectingId = "";
+      let connectionPointer = null;
+      let dragState = null;
+      let panState = null;
+      let view = { x: 24, y: 24, scale: 1 };
+      let lastLayoutSignature = "";
+      let addSequence = 0;
+      let workspaceId = "";
+      let currentRevision = 0;
+      let readOnly = false;
+
+      const post = (type, extra = {}) => {
+        window.parent.postMessage({ isStreamlitMessage: true, type, ...extra }, "*");
+      };
+      const setValue = value => post("streamlit:setComponentValue", { value });
+      const componentHeight = () => window.innerWidth <= 560 ? 680 : 704;
+      const publishHeight = () => post("streamlit:setFrameHeight", { height: componentHeight() });
+
+      function textValue(value, fallback = "") {
+        if (value === null || value === undefined) return fallback;
+        if (typeof value === "string") return value.trim() || fallback;
+        if (typeof value === "number") return Number.isFinite(value) ? String(value) : fallback;
+        if (typeof value === "boolean") return String(value);
+        try {
+          const encoded = JSON.stringify(value);
+          return encoded && encoded !== "null" ? encoded : fallback;
+        } catch (_) {
+          return fallback;
+        }
+      }
+
+      function idValue(value, fallback) {
+        if (["string", "number", "boolean"].includes(typeof value)) {
+          const normalized = String(value).trim();
+          if (normalized) return normalized;
+        }
+        return fallback;
+      }
+
+      function finiteValue(value, fallback, minimum = 0, maximum = 10000) {
+        if (value === null || value === undefined || value === "") return fallback;
+        const parsed = Number(value);
+        if (!Number.isFinite(parsed)) return fallback;
+        return Math.min(maximum, Math.max(minimum, parsed));
+      }
+
+      function normalizeGraph(rawGraph) {
+        const source = rawGraph && typeof rawGraph === "object" ? rawGraph : {};
+        const rawNodes = Array.isArray(source.nodes) ? source.nodes : [];
+        const ids = new Set();
+        const nodes = rawNodes.map((rawNode, index) => {
+          const raw = rawNode && typeof rawNode === "object" && !Array.isArray(rawNode) ? rawNode : {};
+          let id = idValue(raw.id, `node_${index + 1}`);
+          while (ids.has(id)) id = `${id}_${index + 1}`;
+          ids.add(id);
+          const requestedType = textValue(raw.type, "strategy").toLowerCase();
+          const type = ALLOWED_TYPES.has(requestedType) ? requestedType : "strategy";
+          const meta = TYPE_META[type];
+          return {
+            ...raw,
+            id,
+            type,
+            title: textValue(raw.title, `New ${meta.label}`),
+            summary: textValue(raw.summary || raw.objective, meta.summary),
+            objective: textValue(raw.objective, ""),
+            status: textValue(raw.status, "Planned"),
+            x: finiteValue(raw.x, 36 + (index % 4) * 250, 8, WORLD_WIDTH - NODE_WIDTH - 8),
+            y: finiteValue(raw.y, 36 + Math.floor(index / 4) * 164, 8, WORLD_HEIGHT - NODE_HEIGHT - 8)
+          };
+        });
+
+        const rawEdges = Array.isArray(source.edges) ? source.edges : [];
+        const seenEdges = new Set();
+        const edges = [];
+        rawEdges.forEach((rawEdge, index) => {
+          const raw = rawEdge && typeof rawEdge === "object" && !Array.isArray(rawEdge) ? rawEdge : {};
+          const from = idValue(raw.from, "");
+          const to = idValue(raw.to, "");
+          const signature = `${from}->${to}`;
+          if (!from || !to || from === to || !ids.has(from) || !ids.has(to) || seenEdges.has(signature)) return;
+          seenEdges.add(signature);
+          edges.push({ ...raw, id: idValue(raw.id, `edge_${index + 1}`), from, to });
+        });
+        return {
+          nodes,
+          edges,
+          revision: Math.round(finiteValue(source.revision, 0, 0, Number.MAX_SAFE_INTEGER))
+        };
+      }
+
+      function emit(event, extra = {}) {
+        if (readOnly && event !== "selected") return;
+        const baseRevision = currentRevision;
+        if (event === "graph_changed") currentRevision += 1;
+        graph.revision = currentRevision;
+        setValue({
+          event,
+          graph,
+          workspace_id: workspaceId,
+          base_revision: baseRevision,
+          revision: currentRevision,
+          ...extra,
+          nonce: `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`
+        });
+      }
+
+      function selectNode(nodeId, source = "node") {
+        if (!nodeId || !graph.nodes.some(node => node.id === nodeId)) return;
+        selectedId = nodeId;
+        renderNodes();
+        emit("selected", { selected_id: nodeId, source });
+      }
+
+      function statusClass(status) {
+        const value = textValue(status, "planned").toLowerCase();
+        if (/(fail|block|error|invalid)/.test(value)) return "failed";
+        if (/(reject|paper observation|did not pass)/.test(value)) return "rejected";
+        if (/(running|working|executing|researching|testing|optimizing)/.test(value)) return "running";
+        if (/(complete|completed|success|validated|attached|bound|finished)/.test(value)) return "complete";
+        if (/(ready|connected|prepared)/.test(value)) return "ready";
+        return "waiting";
+      }
+
+      function edgeClass(targetNode) {
+        const state = statusClass(targetNode?.status);
+        return ["complete", "running", "failed"].includes(state) ? state : "";
+      }
+
+      function escapeHtml(value) {
+        return textValue(value).replace(/[&<>"']/g, character => ({
+          "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;"
+        })[character]);
+      }
+
+      function pathBetween(source, target) {
+        const x1 = source.x + NODE_WIDTH;
+        const y1 = source.y + PORT_Y;
+        const x2 = target.x;
+        const y2 = target.y + PORT_Y;
+        const distance = Math.max(56, Math.abs(x2 - x1) * .45);
+        const direction = x2 >= x1 ? 1 : -1;
+        return `M ${x1} ${y1} C ${x1 + distance * direction} ${y1}, ${x2 - distance * direction} ${y2}, ${x2} ${y2}`;
+      }
+
+      function drawEdges() {
+        edgeLayer.replaceChildren();
+        graph.edges.forEach(edge => {
+          const source = graph.nodes.find(node => node.id === edge.from);
+          const target = graph.nodes.find(node => node.id === edge.to);
+          if (!source || !target) return;
+          const pathData = pathBetween(source, target);
+          const shadow = document.createElementNS("http://www.w3.org/2000/svg", "path");
+          shadow.setAttribute("class", "edge-shadow");
+          shadow.setAttribute("d", pathData);
+          const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+          path.setAttribute("class", `edge ${edgeClass(target)}`.trim());
+          path.setAttribute("d", pathData);
+          edgeLayer.append(shadow, path);
+        });
+      }
+
+      function applyView() {
+        view.scale = finiteValue(view.scale, 1, MIN_SCALE, MAX_SCALE);
+        view.x = finiteValue(view.x, 24, -50000, 50000);
+        view.y = finiteValue(view.y, 24, -50000, 50000);
+        world.style.transform = `translate(${view.x}px, ${view.y}px) scale(${view.scale})`;
+        canvas.style.backgroundPosition = `${view.x}px ${view.y}px`;
+        canvas.style.backgroundSize = `${24 * view.scale}px ${24 * view.scale}px`;
+        zoomReadout.textContent = `${Math.round(view.scale * 100)}%`;
+      }
+
+      function fitToView() {
+        if (!graph.nodes.length) {
+          view = { x: 24, y: 24, scale: 1 };
+          applyView();
+          return;
+        }
+        const rect = canvas.getBoundingClientRect();
+        const minX = Math.min(...graph.nodes.map(node => node.x));
+        const minY = Math.min(...graph.nodes.map(node => node.y));
+        const maxX = Math.max(...graph.nodes.map(node => node.x + NODE_WIDTH));
+        const maxY = Math.max(...graph.nodes.map(node => node.y + NODE_HEIGHT));
+        const width = Math.max(NODE_WIDTH, maxX - minX);
+        const height = Math.max(NODE_HEIGHT, maxY - minY);
+        const padding = rect.width < 600 ? 34 : 62;
+        const scale = Math.min(1.12, (rect.width - padding * 2) / width, (rect.height - padding * 2) / height);
+        view.scale = finiteValue(scale, 1, MIN_SCALE, MAX_SCALE);
+        view.x = (rect.width - width * view.scale) / 2 - minX * view.scale;
+        view.y = (rect.height - height * view.scale) / 2 - minY * view.scale;
+        applyView();
+      }
+
+      function zoomAt(nextScale, clientX, clientY) {
+        const rect = canvas.getBoundingClientRect();
+        const x = finiteValue(clientX, rect.left + rect.width / 2, -100000, 100000) - rect.left;
+        const y = finiteValue(clientY, rect.top + rect.height / 2, -100000, 100000) - rect.top;
+        const previous = view.scale;
+        const scale = finiteValue(nextScale, previous, MIN_SCALE, MAX_SCALE);
+        const worldX = (x - view.x) / previous;
+        const worldY = (y - view.y) / previous;
+        view.x = x - worldX * scale;
+        view.y = y - worldY * scale;
+        view.scale = scale;
+        applyView();
+      }
+
+      function screenToWorld(clientX, clientY) {
+        const rect = canvas.getBoundingClientRect();
+        return {
+          x: (clientX - rect.left - view.x) / view.scale,
+          y: (clientY - rect.top - view.y) / view.scale
+        };
+      }
+
+      function setConnection(sourceId) {
+        connectingId = sourceId || "";
+        connectionNote.classList.toggle("visible", Boolean(connectingId));
+        renderNodes();
+      }
+
+      function connectTo(targetId) {
+        if (readOnly) return false;
+        if (!connectingId || !targetId || connectingId === targetId) return false;
+        const exists = graph.edges.some(edge => edge.from === connectingId && edge.to === targetId);
+        if (!exists) {
+          graph.edges.push({ id: `edge_${Date.now()}_${++addSequence}`, from: connectingId, to: targetId });
+          selectedId = targetId;
+          setConnection("");
+          drawEdges();
+          emit("graph_changed", { selected_id: targetId });
+          return true;
+        }
+        setConnection("");
+        return false;
+      }
+
+      function beginConnection(event, nodeId) {
+        if (readOnly) return;
+        event.preventDefault();
+        event.stopPropagation();
+        connectingId = nodeId;
+        connectionPointer = { startX: event.clientX, startY: event.clientY, moved: false };
+        connectionNote.classList.add("visible");
+        renderNodes();
+        updatePreview(event.clientX, event.clientY);
+      }
+
+      function updatePreview(clientX, clientY) {
+        if (!connectingId) return;
+        const source = graph.nodes.find(node => node.id === connectingId);
+        if (!source) return;
+        const pointer = screenToWorld(clientX, clientY);
+        const x1 = source.x + NODE_WIDTH;
+        const y1 = source.y + PORT_Y;
+        const distance = Math.max(48, Math.abs(pointer.x - x1) * .4);
+        previewEdge.setAttribute("d", `M ${x1} ${y1} C ${x1 + distance} ${y1}, ${pointer.x - distance} ${pointer.y}, ${pointer.x} ${pointer.y}`);
+        previewEdge.setAttribute("visibility", "visible");
+      }
+
+      function finishConnection(event) {
+        if (!connectingId || !connectionPointer) return;
+        const targetElement = document.elementFromPoint(event.clientX, event.clientY)?.closest?.(".port-in");
+        const targetId = targetElement?.dataset?.id || "";
+        previewEdge.setAttribute("visibility", "hidden");
+        const moved = connectionPointer.moved;
+        connectionPointer = null;
+        if (targetId && connectTo(targetId)) return;
+        if (moved) setConnection("");
+      }
+
+      function nodeElement(node) {
+        const meta = TYPE_META[node.type] || TYPE_META.strategy;
+        const state = statusClass(node.status);
+        const inspectLabel = readOnly ? "Inspect" : "Inspect and edit";
+        const element = document.createElement("article");
+        element.className = `node${selectedId === node.id ? " selected" : ""}${connectingId === node.id ? " connecting" : ""}`;
+        element.dataset.id = node.id;
+        element.tabIndex = 0;
+        element.setAttribute("aria-label", `${node.title}, ${node.status}`);
+        element.style.left = `${node.x}px`;
+        element.style.top = `${node.y}px`;
+        element.style.setProperty("--accent", meta.accent);
+        element.style.setProperty("--soft", meta.soft);
+        element.innerHTML = `
+          <div class="node-head">
+            <div class="node-icon">${escapeHtml(meta.icon)}</div>
+            <div class="node-heading">
+              <div class="node-title" title="${escapeHtml(node.title)}">${escapeHtml(node.title)}</div>
+              <div class="node-type">${escapeHtml(meta.label)}</div>
+            </div>
+            <button class="delete" type="button" title="Remove stage" aria-label="Remove ${escapeHtml(node.title)}">&times;</button>
+          </div>
+          <div class="node-body">
+            <div class="node-summary" title="${escapeHtml(node.summary)}">${escapeHtml(node.summary)}</div>
+            <div class="node-footer">
+              <div class="status-pill ${state}" title="${escapeHtml(node.status)}"><span class="status-dot"></span>${escapeHtml(node.status)}</div>
+              <button class="inspect-button" type="button" title="${inspectLabel} this stage" aria-label="${inspectLabel} ${escapeHtml(node.title)}">Inspect</button>
+            </div>
+          </div>
+          <button class="port port-in" type="button" data-id="${escapeHtml(node.id)}" title="Connect input" aria-label="Connect input to ${escapeHtml(node.title)}"></button>
+          <button class="port port-out" type="button" data-id="${escapeHtml(node.id)}" title="Connect output" aria-label="Connect output from ${escapeHtml(node.title)}"></button>`;
+
+        const head = element.querySelector(".node-head");
+        head.addEventListener("pointerdown", event => {
+          if (readOnly) return;
+          if (event.target.closest("button")) return;
+          event.preventDefault();
+          event.stopPropagation();
+          selectedId = node.id;
+          dragState = {
+            node,
+            pointerId: event.pointerId,
+            startX: event.clientX,
+            startY: event.clientY,
+            originX: node.x,
+            originY: node.y,
+            moved: false
+          };
+          head.setPointerCapture(event.pointerId);
+          nodesLayer.querySelectorAll(".node").forEach(item => {
+            item.classList.toggle("selected", item.dataset.id === node.id);
+          });
+        });
+        head.addEventListener("pointermove", event => {
+          if (!dragState || dragState.node.id !== node.id || dragState.pointerId !== event.pointerId) return;
+          const dx = (event.clientX - dragState.startX) / view.scale;
+          const dy = (event.clientY - dragState.startY) / view.scale;
+          if (Math.abs(dx) + Math.abs(dy) > 2) dragState.moved = true;
+          node.x = finiteValue(dragState.originX + dx, dragState.originX, 8, WORLD_WIDTH - NODE_WIDTH - 8);
+          node.y = finiteValue(dragState.originY + dy, dragState.originY, 8, WORLD_HEIGHT - NODE_HEIGHT - 8);
+          element.style.left = `${node.x}px`;
+          element.style.top = `${node.y}px`;
+          drawEdges();
+        });
+        head.addEventListener("pointerup", event => {
+          if (!dragState || dragState.node.id !== node.id) return;
+          const moved = dragState.moved;
+          dragState = null;
+          if (moved) emit("graph_changed", { selected_id: node.id });
+          else selectNode(node.id, "header");
+        });
+
+        element.querySelector(".port-out").addEventListener("pointerdown", event => beginConnection(event, node.id));
+        element.querySelector(".port-in").addEventListener("click", event => {
+          event.preventDefault();
+          event.stopPropagation();
+          connectTo(node.id);
+        });
+        element.querySelector(".delete").addEventListener("click", event => {
+          if (readOnly) return;
+          event.preventDefault();
+          event.stopPropagation();
+          graph.nodes = graph.nodes.filter(item => item.id !== node.id);
+          graph.edges = graph.edges.filter(edge => edge.from !== node.id && edge.to !== node.id);
+          if (selectedId === node.id) selectedId = "";
+          if (connectingId === node.id) setConnection("");
+          render();
+          emit("graph_changed", { selected_id: selectedId });
+        });
+        element.querySelector(".inspect-button").addEventListener("click", event => {
+          event.preventDefault();
+          event.stopPropagation();
+          selectNode(node.id, "inspect_button");
+        });
+        element.addEventListener("click", event => {
+          if (event.target.closest("button") || dragState) return;
+          if (!readOnly && event.target.closest(".node-head")) return;
+          selectNode(node.id, "node");
+        });
+        element.addEventListener("keydown", event => {
+          if (event.target.closest("button")) return;
+          if (event.key === "Enter" || event.key === " ") {
+            event.preventDefault();
+            selectNode(node.id, "keyboard");
+          }
+        });
+        return element;
+      }
+
+      function renderNodes() {
+        nodesLayer.replaceChildren(...graph.nodes.map(nodeElement));
+      }
+
+      function render() {
+        emptyState.style.display = graph.nodes.length ? "none" : "grid";
+        renderNodes();
+        drawEdges();
+        applyView();
+      }
+
+      function addNode(type) {
+        if (readOnly) return;
+        const normalizedType = ALLOWED_TYPES.has(type) ? type : "strategy";
+        const meta = TYPE_META[normalizedType];
+        const rect = canvas.getBoundingClientRect();
+        const center = screenToWorld(rect.left + rect.width / 2, rect.top + rect.height / 2);
+        const id = `${normalizedType}_${Date.now()}_${++addSequence}`;
+        const node = {
+          id,
+          type: normalizedType,
+          title: `New ${meta.label}`,
+          summary: meta.summary,
+          status: "Planned",
+          x: finiteValue(center.x - NODE_WIDTH / 2 + (graph.nodes.length % 3) * 18, 36, 8, WORLD_WIDTH - NODE_WIDTH - 8),
+          y: finiteValue(center.y - NODE_HEIGHT / 2 + (graph.nodes.length % 3) * 18, 36, 8, WORLD_HEIGHT - NODE_HEIGHT - 8)
+        };
+        graph.nodes.push(node);
+        selectedId = id;
+        render();
+        emit("graph_changed", { selected_id: id });
+      }
+
+      document.querySelectorAll(".add-button").forEach(button => {
+        button.addEventListener("click", () => addNode(button.dataset.type));
+      });
+      document.getElementById("zoom-in").addEventListener("click", () => {
+        const rect = canvas.getBoundingClientRect();
+        zoomAt(view.scale * 1.18, rect.left + rect.width / 2, rect.top + rect.height / 2);
+      });
+      document.getElementById("zoom-out").addEventListener("click", () => {
+        const rect = canvas.getBoundingClientRect();
+        zoomAt(view.scale / 1.18, rect.left + rect.width / 2, rect.top + rect.height / 2);
+      });
+      document.getElementById("fit-view").addEventListener("click", fitToView);
+
+      canvas.addEventListener("wheel", event => {
+        event.preventDefault();
+        zoomAt(view.scale * (event.deltaY < 0 ? 1.1 : 1 / 1.1), event.clientX, event.clientY);
+      }, { passive: false });
+      canvas.addEventListener("pointerdown", event => {
+        if (event.target.closest(".node") || event.button !== 0) return;
+        if (connectingId) {
+          setConnection("");
+          previewEdge.setAttribute("visibility", "hidden");
+          connectionPointer = null;
+          return;
+        }
+        panState = { pointerId: event.pointerId, startX: event.clientX, startY: event.clientY, originX: view.x, originY: view.y };
+        canvas.classList.add("panning");
+        canvas.setPointerCapture(event.pointerId);
+      });
+      canvas.addEventListener("pointermove", event => {
+        if (!panState || panState.pointerId !== event.pointerId) return;
+        view.x = panState.originX + event.clientX - panState.startX;
+        view.y = panState.originY + event.clientY - panState.startY;
+        applyView();
+      });
+      canvas.addEventListener("pointerup", event => {
+        if (!panState || panState.pointerId !== event.pointerId) return;
+        panState = null;
+        canvas.classList.remove("panning");
+      });
+
+      window.addEventListener("pointermove", event => {
+        if (!connectionPointer) return;
+        if (Math.abs(event.clientX - connectionPointer.startX) + Math.abs(event.clientY - connectionPointer.startY) > 4) {
+          connectionPointer.moved = true;
+        }
+        updatePreview(event.clientX, event.clientY);
+      });
+      window.addEventListener("pointerup", finishConnection);
+      window.addEventListener("keydown", event => {
+        if (event.key === "Escape") {
+          setConnection("");
+          previewEdge.setAttribute("visibility", "hidden");
+          connectionPointer = null;
+        }
+      });
+
+      window.addEventListener("message", event => {
+        if (event.data?.type !== "streamlit:render") return;
+        workspaceId = textValue(event.data.args?.workspaceId, "");
+        readOnly = Boolean(event.data.args?.readOnly);
+        shell.classList.toggle("read-only", readOnly);
+        if (readOnly) {
+          dragState = null;
+          connectingId = "";
+          connectionPointer = null;
+          previewEdge.setAttribute("visibility", "hidden");
+          connectionNote.classList.remove("visible");
+        }
+        const incoming = normalizeGraph(event.data.args?.graph);
+        currentRevision = Math.round(finiteValue(
+          event.data.args?.revision,
+          incoming.revision,
+          0,
+          Number.MAX_SAFE_INTEGER
+        ));
+        incoming.revision = currentRevision;
+        const signature = incoming.nodes.map(node => node.id).sort().join("|");
+        const shouldFit = Boolean(incoming.nodes.length) && signature !== lastLayoutSignature;
+        graph = incoming;
+        if (selectedId && !graph.nodes.some(node => node.id === selectedId)) selectedId = "";
+        if (connectingId && !graph.nodes.some(node => node.id === connectingId)) connectingId = "";
+        lastLayoutSignature = signature;
+        render();
+        if (shouldFit) requestAnimationFrame(fitToView);
+      });
+
+      let resizeTimer = null;
+      window.addEventListener("resize", () => {
+        clearTimeout(resizeTimer);
+        resizeTimer = setTimeout(() => {
+          publishHeight();
+          applyView();
+        }, 80);
+      });
+
+      post("streamlit:componentReady", { apiVersion: 1 });
+      publishHeight();
+      render();
+    })();
+  </script>
+</body>
+</html>

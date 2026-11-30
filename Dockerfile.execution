@@ -1,0 +1,8 @@
+FROM europe-west1-docker.pkg.dev/betatest-pocketquant/cloud-run-source-deploy/pocketquant/betatest:9952427a3c437c6ea4fc5c86602152e62cf49410
+
+RUN pip install --no-cache-dir google-cloud-secret-manager==2.25.0 PyJWT==2.10.1 cryptography==46.0.3
+COPY cloud_persistence.py execution_control.py coinbase_execution.py coinbase_live.py coinbase_ws_engine.py execution_worker.py price_action_features.py /app/
+COPY apply_position_sizing_patch.py /tmp/apply_position_sizing_patch.py
+RUN python /tmp/apply_position_sizing_patch.py && rm /tmp/apply_position_sizing_patch.py
+WORKDIR /app
+CMD exec gunicorn --bind :${PORT:-8080} --workers 1 --threads 4 --timeout 0 execution_worker:app

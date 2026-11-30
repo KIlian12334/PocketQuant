@@ -1,0 +1,930 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <style>
+    :root {
+      color-scheme: light;
+      font-family: Inter, ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      color: #17212b;
+      background: transparent;
+      --border: #d9dfe6;
+      --muted: #6d7884;
+      --grid: #e9edf1;
+      --green: #087f6b;
+      --green-soft: #e8f5f1;
+      --red: #c0473d;
+      --red-soft: #fbedeb;
+      --blue: #2867a5;
+      --blue-soft: #edf4fa;
+    }
+
+    * { box-sizing: border-box; }
+    html, body { width: 100%; margin: 0; overflow: hidden; background: transparent; }
+    body { min-height: 240px; }
+
+    .terminal {
+      position: relative;
+      width: 100%;
+      min-height: 240px;
+      display: grid;
+      grid-template-rows: 62px minmax(0, 1fr) 28px;
+      overflow: hidden;
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      background: #fff;
+      box-shadow: 0 6px 20px rgba(28, 39, 49, .06);
+    }
+
+    .header {
+      min-width: 0;
+      display: grid;
+      grid-template-columns: minmax(120px, 1fr) auto auto;
+      align-items: center;
+      gap: 18px;
+      padding: 0 14px;
+      border-bottom: 1px solid #e5e9ed;
+      background: #fff;
+    }
+
+    .instrument { min-width: 0; }
+    .instrument strong {
+      display: block;
+      overflow: hidden;
+      color: #17212b;
+      font-size: 14px;
+      font-weight: 800;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .instrument span {
+      display: block;
+      margin-top: 3px;
+      color: var(--muted);
+      font-size: 9px;
+      font-weight: 680;
+      text-transform: uppercase;
+    }
+
+    .price-block { min-width: 112px; text-align: right; }
+    .price-line { display: flex; align-items: baseline; justify-content: flex-end; gap: 7px; }
+    .price {
+      color: #17212b;
+      font-variant-numeric: tabular-nums;
+      font-size: 18px;
+      font-weight: 820;
+      line-height: 1;
+    }
+    .change {
+      min-width: 42px;
+      color: var(--muted);
+      font-variant-numeric: tabular-nums;
+      font-size: 9px;
+      font-weight: 760;
+    }
+    .change.up { color: var(--green); }
+    .change.down { color: var(--red); }
+    .price-label { display: block; margin-top: 4px; color: #87919b; font-size: 8px; font-weight: 680; }
+
+    .connection {
+      height: 28px;
+      max-width: 148px;
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      padding: 0 9px;
+      overflow: hidden;
+      border: 1px solid #dce2e7;
+      border-radius: 5px;
+      background: #f6f8f9;
+      color: #5e6974;
+      font-size: 9px;
+      font-weight: 760;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .connection-dot { width: 7px; height: 7px; flex: 0 0 auto; border-radius: 50%; background: #8c98a3; }
+    .connection.live { border-color: #b9ddd4; background: var(--green-soft); color: #116c5e; }
+    .connection.live .connection-dot { background: var(--green); box-shadow: 0 0 0 3px rgba(8, 127, 107, .12); }
+    .connection.connecting { border-color: #c9dbec; background: var(--blue-soft); color: #285f91; }
+    .connection.connecting .connection-dot { background: var(--blue); animation: pulse 1.15s ease-in-out infinite; }
+    .connection.retrying { border-color: #ead9ae; background: #fff8e8; color: #80611e; }
+    .connection.retrying .connection-dot { background: #b58523; }
+    .connection.offline { border-color: #e8c7c3; background: var(--red-soft); color: #9a4039; }
+    .connection.offline .connection-dot { background: var(--red); }
+    @keyframes pulse { 50% { opacity: .35; transform: scale(.72); } }
+
+    .chart-wrap { position: relative; min-height: 0; overflow: hidden; background: #fff; }
+    canvas { width: 100%; height: 100%; display: block; outline: none; touch-action: none; }
+    .empty-state {
+      position: absolute;
+      inset: 0;
+      display: none;
+      place-items: center;
+      padding: 24px;
+      color: var(--muted);
+      font-size: 11px;
+      font-weight: 650;
+      text-align: center;
+      pointer-events: none;
+    }
+    .empty-state.visible { display: grid; }
+
+    .footer {
+      min-width: 0;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 0 13px;
+      border-top: 1px solid #edf0f2;
+      background: #fafbfb;
+      color: #7b8691;
+      font-size: 8px;
+      font-weight: 650;
+    }
+    .footer span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .updated { font-variant-numeric: tabular-nums; text-align: right; }
+
+    @media (max-width: 560px) {
+      .terminal { grid-template-rows: 58px minmax(0, 1fr) 26px; }
+      .header { grid-template-columns: minmax(86px, 1fr) auto; gap: 9px; padding: 0 10px; }
+      .price-block { min-width: 96px; }
+      .price { font-size: 16px; }
+      .connection { position: absolute; right: 9px; bottom: 32px; z-index: 2; max-width: 118px; box-shadow: 0 3px 10px rgba(29, 41, 52, .08); }
+      .footer { padding: 0 10px; }
+    }
+  </style>
+</head>
+<body>
+  <main id="terminal" class="terminal">
+    <header class="header">
+      <div class="instrument">
+        <strong id="product-label">BTC-USD</strong>
+        <span id="interval-label">1 minute candles</span>
+      </div>
+      <div class="price-block">
+        <div class="price-line">
+          <strong id="last-price" class="price">--</strong>
+          <span id="price-change" class="change">--</span>
+        </div>
+        <span class="price-label">Coinbase last trade</span>
+      </div>
+      <div id="connection" class="connection connecting" role="status" aria-live="polite">
+        <span class="connection-dot"></span>
+        <span id="connection-label">Waiting for feed</span>
+      </div>
+    </header>
+    <section id="chart-wrap" class="chart-wrap">
+      <canvas id="chart" role="img" tabindex="0" aria-label="Live Coinbase candlestick chart"></canvas>
+      <div id="empty-state" class="empty-state visible">Loading recent Coinbase candles...</div>
+    </section>
+    <footer class="footer">
+      <span>Coinbase public market data</span>
+      <span id="updated" class="updated">No live update yet</span>
+    </footer>
+  </main>
+
+  <script>
+    (() => {
+      "use strict";
+
+      const WS_URL = "wss://advanced-trade-ws.coinbase.com";
+      const ADVANCED_REST = "https://api.coinbase.com/api/v3/brokerage/market/products";
+      const EXCHANGE_REST = "https://api.exchange.coinbase.com/products";
+      const MAX_CANDLES = 220;
+      const INTERVALS = {
+        "1m": { seconds: 60, granularity: "ONE_MINUTE", label: "1 minute candles", fallback: 60 },
+        "5m": { seconds: 300, granularity: "FIVE_MINUTE", label: "5 minute candles", fallback: 300 },
+        "15m": { seconds: 900, granularity: "FIFTEEN_MINUTE", label: "15 minute candles", fallback: 900 },
+        "30m": { seconds: 1800, granularity: "THIRTY_MINUTE", label: "30 minute candles", fallback: 300 },
+        "1h": { seconds: 3600, granularity: "ONE_HOUR", label: "1 hour candles", fallback: 3600 },
+        "2h": { seconds: 7200, granularity: "TWO_HOUR", label: "2 hour candles", fallback: 3600 },
+        "4h": { seconds: 14400, granularity: "FOUR_HOUR", label: "4 hour candles", fallback: 3600 },
+        "6h": { seconds: 21600, granularity: "SIX_HOUR", label: "6 hour candles", fallback: 21600 },
+        "1d": { seconds: 86400, granularity: "ONE_DAY", label: "Daily candles", fallback: 86400 }
+      };
+      const INTERVAL_ALIASES = {
+        "60": "1m", "300": "5m", "900": "15m", "1800": "30m", "3600": "1h",
+        "7200": "2h", "14400": "4h", "21600": "6h", "86400": "1d",
+        "one_minute": "1m", "five_minute": "5m", "fifteen_minute": "15m",
+        "thirty_minute": "30m", "one_hour": "1h", "two_hour": "2h",
+        "four_hour": "4h", "six_hour": "6h", "one_day": "1d"
+      };
+
+      const terminal = document.getElementById("terminal");
+      const chartWrap = document.getElementById("chart-wrap");
+      const canvas = document.getElementById("chart");
+      const context = canvas.getContext("2d", { alpha: false });
+      const productLabel = document.getElementById("product-label");
+      const intervalLabel = document.getElementById("interval-label");
+      const lastPriceLabel = document.getElementById("last-price");
+      const priceChangeLabel = document.getElementById("price-change");
+      const connection = document.getElementById("connection");
+      const connectionLabel = document.getElementById("connection-label");
+      const emptyState = document.getElementById("empty-state");
+      const updatedLabel = document.getElementById("updated");
+
+      let config = { productId: "BTC-USD", interval: "1m", height: 390 };
+      let candles = [];
+      let latestPrice = NaN;
+      let priceChange24h = NaN;
+      let socket = null;
+      let fetchController = null;
+      let reconnectTimer = null;
+      let reconnectTicker = null;
+      let watchdogTimer = null;
+      let reconnectAttempt = 0;
+      let generation = 0;
+      let networkSignature = "";
+      let lastMessageAt = 0;
+      let lastRenderedWidth = 0;
+      let lastRenderedHeight = 0;
+      let hoverIndex = -1;
+      let drawPending = false;
+      let destroyed = false;
+      const seenTradeIds = new Set();
+
+      const post = (type, extra = {}) => {
+        window.parent.postMessage({ isStreamlitMessage: true, type, ...extra }, "*");
+      };
+
+      function publishHeight() {
+        post("streamlit:setFrameHeight", { height: config.height });
+      }
+
+      function finiteNumber(value, fallback = NaN) {
+        if (value === null || value === undefined || value === "") return fallback;
+        const parsed = Number(value);
+        return Number.isFinite(parsed) ? parsed : fallback;
+      }
+
+      function clamp(value, minimum, maximum) {
+        return Math.min(maximum, Math.max(minimum, value));
+      }
+
+      function normalizeProduct(value) {
+        const normalized = String(value || "BTC-USD").trim().toUpperCase();
+        return /^[A-Z0-9][A-Z0-9._-]{1,30}$/.test(normalized) ? normalized : "BTC-USD";
+      }
+
+      function normalizeInterval(value) {
+        const requested = String(value || "1m").trim().toLowerCase();
+        return INTERVALS[requested] ? requested : (INTERVAL_ALIASES[requested] || "1m");
+      }
+
+      function normalizeHeight(value) {
+        return Math.round(clamp(finiteNumber(value, 390), 240, 720));
+      }
+
+      function setConnectionState(state, label) {
+        connection.className = `connection ${state}`;
+        connectionLabel.textContent = label;
+      }
+
+      function showEmpty(message) {
+        emptyState.textContent = message;
+        emptyState.classList.toggle("visible", Boolean(message));
+      }
+
+      function formatPrice(value) {
+        if (!Number.isFinite(value)) return "--";
+        const absolute = Math.abs(value);
+        let digits = 2;
+        if (absolute < 1) digits = 6;
+        else if (absolute < 100) digits = 4;
+        return value.toLocaleString("en-US", { minimumFractionDigits: digits, maximumFractionDigits: digits });
+      }
+
+      function formatAxisPrice(value, range) {
+        if (!Number.isFinite(value)) return "--";
+        const digits = value < 1 ? 5 : (range < 10 ? 3 : 2);
+        return value.toLocaleString("en-US", { maximumFractionDigits: digits });
+      }
+
+      function formatVolume(value) {
+        if (!Number.isFinite(value)) return "--";
+        if (value >= 1000000) return `${(value / 1000000).toFixed(2)}m`;
+        if (value >= 1000) return `${(value / 1000).toFixed(2)}k`;
+        return value.toFixed(value < 10 ? 4 : 2);
+      }
+
+      function formatTime(epochSeconds, includeDate = false) {
+        const date = new Date(epochSeconds * 1000);
+        if (!Number.isFinite(date.getTime())) return "--";
+        const options = includeDate
+          ? { month: "short", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false, timeZone: "UTC" }
+          : { hour: "2-digit", minute: "2-digit", hour12: false, timeZone: "UTC" };
+        return new Intl.DateTimeFormat("en-US", options).format(date).replace(",", "");
+      }
+
+      function updateHeader() {
+        productLabel.textContent = config.productId;
+        intervalLabel.textContent = INTERVALS[config.interval].label;
+        lastPriceLabel.textContent = Number.isFinite(latestPrice) ? `$${formatPrice(latestPrice)}` : "--";
+        priceChangeLabel.className = "change";
+        if (Number.isFinite(priceChange24h)) {
+          priceChangeLabel.textContent = `${priceChange24h >= 0 ? "+" : ""}${priceChange24h.toFixed(2)}%`;
+          priceChangeLabel.classList.add(priceChange24h >= 0 ? "up" : "down");
+        } else {
+          priceChangeLabel.textContent = "--";
+        }
+        canvas.setAttribute("aria-label", `${config.productId} live Coinbase ${INTERVALS[config.interval].label}`);
+      }
+
+      function alignTimestamp(timestamp, intervalSeconds) {
+        return Math.floor(timestamp / intervalSeconds) * intervalSeconds;
+      }
+
+      function validCandle(raw) {
+        if (!raw || typeof raw !== "object") return null;
+        const start = Math.floor(finiteNumber(raw.start));
+        const open = finiteNumber(raw.open);
+        const high = finiteNumber(raw.high);
+        const low = finiteNumber(raw.low);
+        const close = finiteNumber(raw.close);
+        const volume = Math.max(0, finiteNumber(raw.volume, 0));
+        if (![start, open, high, low, close].every(Number.isFinite)) return null;
+        if (start <= 0 || open <= 0 || high <= 0 || low <= 0 || close <= 0) return null;
+        return {
+          start,
+          open,
+          high: Math.max(high, open, close),
+          low: Math.min(low, open, close),
+          close,
+          volume,
+          firstTradeAt: start,
+          lastTradeAt: start
+        };
+      }
+
+      function normalizeCandles(values) {
+        const byStart = new Map();
+        (Array.isArray(values) ? values : []).forEach(value => {
+          const candle = validCandle(value);
+          if (candle) byStart.set(candle.start, candle);
+        });
+        return Array.from(byStart.values()).sort((a, b) => a.start - b.start).slice(-MAX_CANDLES);
+      }
+
+      async function fetchJson(url, signal) {
+        const response = await fetch(url, {
+          method: "GET",
+          mode: "cors",
+          cache: "no-store",
+          headers: { "Accept": "application/json", "Cache-Control": "no-cache" },
+          signal
+        });
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        return response.json();
+      }
+
+      async function fetchAdvancedCandles(signal) {
+        const interval = INTERVALS[config.interval];
+        const end = Math.floor(Date.now() / 1000);
+        const start = end - interval.seconds * 190;
+        const query = new URLSearchParams({
+          start: String(start),
+          end: String(end),
+          granularity: interval.granularity,
+          limit: "190"
+        });
+        const product = encodeURIComponent(config.productId);
+        const payload = await fetchJson(`${ADVANCED_REST}/${product}/candles?${query}`, signal);
+        if (!payload || !Array.isArray(payload.candles)) throw new Error("Malformed candle response");
+        return normalizeCandles(payload.candles);
+      }
+
+      function aggregateCandles(source, intervalSeconds) {
+        const buckets = new Map();
+        normalizeCandles(source).forEach(candle => {
+          const start = alignTimestamp(candle.start, intervalSeconds);
+          const current = buckets.get(start);
+          if (!current) {
+            buckets.set(start, { ...candle, start, firstTradeAt: candle.start, lastTradeAt: candle.start });
+            return;
+          }
+          current.high = Math.max(current.high, candle.high);
+          current.low = Math.min(current.low, candle.low);
+          current.close = candle.close;
+          current.volume += candle.volume;
+          current.lastTradeAt = candle.start;
+        });
+        return normalizeCandles(Array.from(buckets.values()));
+      }
+
+      async function fetchExchangeCandles(signal) {
+        const interval = INTERVALS[config.interval];
+        const product = encodeURIComponent(config.productId);
+        const payload = await fetchJson(`${EXCHANGE_REST}/${product}/candles?granularity=${interval.fallback}`, signal);
+        if (!Array.isArray(payload)) throw new Error("Malformed fallback candle response");
+        const source = payload.map(row => Array.isArray(row) ? {
+          start: row[0], low: row[1], high: row[2], open: row[3], close: row[4], volume: row[5]
+        } : null);
+        return interval.fallback === interval.seconds
+          ? normalizeCandles(source)
+          : aggregateCandles(source, interval.seconds);
+      }
+
+      async function loadHistory(activeGeneration) {
+        if (fetchController) fetchController.abort();
+        fetchController = new AbortController();
+        const controller = fetchController;
+        const timeout = window.setTimeout(() => controller.abort(), 9000);
+        showEmpty("Loading recent Coinbase candles...");
+        let loaded = [];
+        try {
+          try {
+            loaded = await fetchExchangeCandles(controller.signal);
+          } catch (primaryError) {
+            if (controller.signal.aborted) throw primaryError;
+            loaded = await fetchAdvancedCandles(controller.signal);
+          }
+        } catch (error) {
+          if (activeGeneration === generation) {
+            showEmpty("Historical candles are unavailable. Waiting for live Coinbase trades...");
+          }
+        } finally {
+          window.clearTimeout(timeout);
+        }
+        if (activeGeneration !== generation || destroyed) return;
+        if (loaded.length) {
+          candles = loaded;
+          latestPrice = loaded[loaded.length - 1].close;
+          showEmpty("");
+          updateHeader();
+          queueDraw();
+        }
+      }
+
+      function rememberTradeId(value) {
+        const id = String(value || "").trim();
+        if (!id) return true;
+        if (seenTradeIds.has(id)) return false;
+        seenTradeIds.add(id);
+        if (seenTradeIds.size > 5000) {
+          const iterator = seenTradeIds.values();
+          for (let index = 0; index < 1200; index += 1) {
+            const next = iterator.next();
+            if (next.done) break;
+            seenTradeIds.delete(next.value);
+          }
+        }
+        return true;
+      }
+
+      function upsertTrade(price, size, timestamp) {
+        if (!Number.isFinite(price) || price <= 0 || !Number.isFinite(timestamp)) return false;
+        const now = Date.now() / 1000;
+        if (timestamp > now + 300 || timestamp < now - INTERVALS[config.interval].seconds * MAX_CANDLES * 2) return false;
+        const intervalSeconds = INTERVALS[config.interval].seconds;
+        const start = alignTimestamp(timestamp, intervalSeconds);
+        let candle = candles.length && candles[candles.length - 1].start === start
+          ? candles[candles.length - 1]
+          : candles.find(item => item.start === start);
+        if (!candle) {
+          candle = {
+            start, open: price, high: price, low: price, close: price,
+            volume: 0, firstTradeAt: timestamp, lastTradeAt: timestamp
+          };
+          candles.push(candle);
+          candles.sort((a, b) => a.start - b.start);
+        } else {
+          candle.high = Math.max(candle.high, price);
+          candle.low = Math.min(candle.low, price);
+          if (!Number.isFinite(candle.firstTradeAt) || timestamp < candle.firstTradeAt) {
+            candle.firstTradeAt = timestamp;
+            candle.open = price;
+          }
+          if (!Number.isFinite(candle.lastTradeAt) || timestamp >= candle.lastTradeAt) {
+            candle.lastTradeAt = timestamp;
+            candle.close = price;
+          }
+        }
+        if (Number.isFinite(size) && size > 0) candle.volume += size;
+        if (candles.length > MAX_CANDLES) candles = candles.slice(-MAX_CANDLES);
+        latestPrice = price;
+        showEmpty("");
+        return true;
+      }
+
+      function parseMessage(raw) {
+        let payload;
+        try {
+          payload = JSON.parse(String(raw));
+        } catch (_) {
+          return;
+        }
+        if (!payload || typeof payload !== "object") return;
+        if (payload.type === "error" || payload.channel === "error") {
+          const message = String(payload.message || "Coinbase feed error").slice(0, 90);
+          setConnectionState("offline", message);
+          return;
+        }
+        const events = Array.isArray(payload.events) ? payload.events : [];
+        const envelopeTime = Date.parse(String(payload.timestamp || "")) / 1000;
+        let accepted = false;
+
+        if (payload.channel === "market_trades") {
+          const trades = [];
+          events.forEach(event => {
+            if (event && Array.isArray(event.trades)) trades.push(...event.trades);
+          });
+          trades.sort((left, right) => Date.parse(String(left?.time || "")) - Date.parse(String(right?.time || "")));
+          trades.forEach(trade => {
+            if (!trade || String(trade.product_id || "").toUpperCase() !== config.productId) return;
+            const timestamp = Date.parse(String(trade.time || "")) / 1000;
+            const price = finiteNumber(trade.price);
+            if (!Number.isFinite(timestamp) || !Number.isFinite(price) || price <= 0) return;
+            if (!rememberTradeId(trade.trade_id)) return;
+            accepted = upsertTrade(price, finiteNumber(trade.size, 0), timestamp) || accepted;
+          });
+        } else if (payload.channel === "ticker") {
+          events.forEach(event => {
+            const tickers = event && Array.isArray(event.tickers) ? event.tickers : [];
+            tickers.forEach(ticker => {
+              if (!ticker || String(ticker.product_id || "").toUpperCase() !== config.productId) return;
+              const price = finiteNumber(ticker.price);
+              if (Number.isFinite(price) && price > 0) {
+                latestPrice = price;
+                if (Number.isFinite(envelopeTime)) upsertTrade(price, 0, envelopeTime);
+                accepted = true;
+              }
+              const change = finiteNumber(ticker.price_percent_chg_24_h);
+              if (Number.isFinite(change)) priceChange24h = change;
+            });
+          });
+        } else if (payload.channel === "heartbeats") {
+          accepted = true;
+        }
+
+        if (!accepted) return;
+        lastMessageAt = Date.now();
+        reconnectAttempt = 0;
+        setConnectionState("live", "Live");
+        updatedLabel.textContent = `Updated ${new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })}`;
+        updateHeader();
+        queueDraw();
+      }
+
+      function clearReconnectTimers() {
+        if (reconnectTimer) window.clearTimeout(reconnectTimer);
+        if (reconnectTicker) window.clearInterval(reconnectTicker);
+        reconnectTimer = null;
+        reconnectTicker = null;
+      }
+
+      function scheduleReconnect(activeGeneration) {
+        if (destroyed || activeGeneration !== generation || reconnectTimer) return;
+        reconnectAttempt += 1;
+        const baseDelay = Math.min(30000, 1000 * Math.pow(2, Math.min(reconnectAttempt - 1, 5)));
+        const delay = Math.round(baseDelay + Math.random() * 500);
+        const retryAt = Date.now() + delay;
+        const refreshLabel = () => {
+          const seconds = Math.max(1, Math.ceil((retryAt - Date.now()) / 1000));
+          setConnectionState(navigator.onLine ? "retrying" : "offline", navigator.onLine ? `Retry in ${seconds}s` : "Browser offline");
+        };
+        refreshLabel();
+        reconnectTicker = window.setInterval(refreshLabel, 500);
+        reconnectTimer = window.setTimeout(() => {
+          clearReconnectTimers();
+          connectSocket(activeGeneration);
+        }, delay);
+      }
+
+      function connectSocket(activeGeneration) {
+        if (destroyed || activeGeneration !== generation) return;
+        if (!navigator.onLine) {
+          scheduleReconnect(activeGeneration);
+          return;
+        }
+        if (socket && (socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CONNECTING)) return;
+        clearReconnectTimers();
+        setConnectionState("connecting", reconnectAttempt ? "Reconnecting" : "Connecting");
+        try {
+          socket = new WebSocket(WS_URL);
+        } catch (_) {
+          socket = null;
+          scheduleReconnect(activeGeneration);
+          return;
+        }
+
+        socket.addEventListener("open", () => {
+          if (activeGeneration !== generation || !socket) return;
+          try {
+            socket.send(JSON.stringify({ type: "subscribe", product_ids: [config.productId], channel: "market_trades" }));
+            socket.send(JSON.stringify({ type: "subscribe", product_ids: [config.productId], channel: "ticker" }));
+            socket.send(JSON.stringify({ type: "subscribe", channel: "heartbeats" }));
+            setConnectionState("connecting", "Awaiting trades");
+          } catch (_) {
+            socket.close();
+          }
+        });
+        socket.addEventListener("message", event => {
+          if (activeGeneration === generation) parseMessage(event.data);
+        });
+        socket.addEventListener("error", () => {
+          if (activeGeneration === generation) setConnectionState("offline", "Feed interrupted");
+        });
+        socket.addEventListener("close", () => {
+          if (activeGeneration !== generation || destroyed) return;
+          socket = null;
+          scheduleReconnect(activeGeneration);
+        });
+      }
+
+      function stopNetwork() {
+        clearReconnectTimers();
+        if (fetchController) fetchController.abort();
+        fetchController = null;
+        if (socket) {
+          const activeSocket = socket;
+          socket = null;
+          try { activeSocket.close(1000, "Component reconfigured"); } catch (_) { /* no-op */ }
+        }
+      }
+
+      async function startNetwork() {
+        generation += 1;
+        const activeGeneration = generation;
+        networkSignature = `${config.productId}|${config.interval}`;
+        stopNetwork();
+        candles = [];
+        latestPrice = NaN;
+        priceChange24h = NaN;
+        hoverIndex = -1;
+        reconnectAttempt = 0;
+        lastMessageAt = 0;
+        seenTradeIds.clear();
+        setConnectionState("connecting", "Loading history");
+        updateHeader();
+        queueDraw();
+        await loadHistory(activeGeneration);
+        if (activeGeneration === generation && !destroyed) connectSocket(activeGeneration);
+      }
+
+      function resizeCanvas() {
+        const rect = chartWrap.getBoundingClientRect();
+        const width = Math.max(1, Math.floor(rect.width));
+        const height = Math.max(1, Math.floor(rect.height));
+        const ratio = Math.min(2, window.devicePixelRatio || 1);
+        if (width === lastRenderedWidth && height === lastRenderedHeight && canvas.width === Math.round(width * ratio)) return;
+        lastRenderedWidth = width;
+        lastRenderedHeight = height;
+        canvas.width = Math.round(width * ratio);
+        canvas.height = Math.round(height * ratio);
+        context.setTransform(ratio, 0, 0, ratio, 0, 0);
+      }
+
+      function roundedRect(ctx, x, y, width, height, radius) {
+        const safeRadius = Math.min(radius, width / 2, height / 2);
+        ctx.beginPath();
+        ctx.moveTo(x + safeRadius, y);
+        ctx.arcTo(x + width, y, x + width, y + height, safeRadius);
+        ctx.arcTo(x + width, y + height, x, y + height, safeRadius);
+        ctx.arcTo(x, y + height, x, y, safeRadius);
+        ctx.arcTo(x, y, x + width, y, safeRadius);
+        ctx.closePath();
+      }
+
+      function drawChart() {
+        drawPending = false;
+        resizeCanvas();
+        const width = lastRenderedWidth;
+        const height = lastRenderedHeight;
+        context.clearRect(0, 0, width, height);
+        context.fillStyle = "#ffffff";
+        context.fillRect(0, 0, width, height);
+        if (!candles.length || width < 120 || height < 100) return;
+
+        const margins = { left: 12, right: width < 480 ? 62 : 74, top: 14, bottom: 28 };
+        const plot = {
+          x: margins.left,
+          y: margins.top,
+          width: Math.max(20, width - margins.left - margins.right),
+          height: Math.max(20, height - margins.top - margins.bottom)
+        };
+        const visibleCount = clamp(Math.floor(plot.width / (width < 480 ? 7 : 8)), 24, 120);
+        const visible = candles.slice(-visibleCount);
+        const lowest = Math.min(...visible.map(item => item.low));
+        const highest = Math.max(...visible.map(item => item.high));
+        const rawRange = Math.max(highest - lowest, Math.abs(highest) * .0005, .00000001);
+        const minimum = lowest - rawRange * .08;
+        const maximum = highest + rawRange * .08;
+        const range = maximum - minimum;
+        const xStep = plot.width / Math.max(1, visible.length);
+        const bodyWidth = clamp(xStep * .62, 2, 11);
+        const yForPrice = price => plot.y + (maximum - price) / range * plot.height;
+
+        context.font = "9px Inter, -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif";
+        context.textBaseline = "middle";
+        for (let index = 0; index <= 5; index += 1) {
+          const y = plot.y + plot.height * index / 5;
+          const price = maximum - range * index / 5;
+          context.strokeStyle = "#e9edf1";
+          context.lineWidth = 1;
+          context.beginPath();
+          context.moveTo(plot.x, Math.round(y) + .5);
+          context.lineTo(plot.x + plot.width, Math.round(y) + .5);
+          context.stroke();
+          context.fillStyle = "#77828d";
+          context.textAlign = "left";
+          context.fillText(formatAxisPrice(price, range), plot.x + plot.width + 7, y);
+        }
+
+        visible.forEach((candle, index) => {
+          const x = plot.x + xStep * (index + .5);
+          const openY = yForPrice(candle.open);
+          const closeY = yForPrice(candle.close);
+          const highY = yForPrice(candle.high);
+          const lowY = yForPrice(candle.low);
+          const rising = candle.close >= candle.open;
+          const color = rising ? "#087f6b" : "#c0473d";
+          context.strokeStyle = color;
+          context.fillStyle = color;
+          context.lineWidth = 1;
+          context.beginPath();
+          context.moveTo(Math.round(x) + .5, highY);
+          context.lineTo(Math.round(x) + .5, lowY);
+          context.stroke();
+          const top = Math.min(openY, closeY);
+          const bodyHeight = Math.max(1.5, Math.abs(closeY - openY));
+          context.fillRect(x - bodyWidth / 2, top, bodyWidth, bodyHeight);
+        });
+
+        const labelIndexes = Array.from(new Set([0, Math.floor((visible.length - 1) / 2), visible.length - 1]));
+        labelIndexes.forEach((index, labelIndex) => {
+          const candle = visible[index];
+          const x = plot.x + xStep * (index + .5);
+          context.fillStyle = "#7b8691";
+          context.textAlign = labelIndex === 0 ? "left" : (labelIndex === labelIndexes.length - 1 ? "right" : "center");
+          context.textBaseline = "bottom";
+          context.fillText(formatTime(candle.start, config.interval === "1d"), x, height - 6);
+        });
+
+        if (Number.isFinite(latestPrice) && latestPrice >= minimum && latestPrice <= maximum) {
+          const y = yForPrice(latestPrice);
+          context.save();
+          context.setLineDash([4, 4]);
+          context.strokeStyle = "#2867a5";
+          context.lineWidth = 1;
+          context.beginPath();
+          context.moveTo(plot.x, Math.round(y) + .5);
+          context.lineTo(plot.x + plot.width, Math.round(y) + .5);
+          context.stroke();
+          context.restore();
+          const label = formatAxisPrice(latestPrice, range);
+          context.font = "700 9px Inter, -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif";
+          const labelWidth = Math.min(margins.right - 5, context.measureText(label).width + 12);
+          context.fillStyle = "#2867a5";
+          roundedRect(context, plot.x + plot.width + 3, y - 10, labelWidth, 20, 4);
+          context.fill();
+          context.fillStyle = "#ffffff";
+          context.textAlign = "center";
+          context.textBaseline = "middle";
+          context.fillText(label, plot.x + plot.width + 3 + labelWidth / 2, y);
+        }
+
+        if (hoverIndex >= 0 && hoverIndex < visible.length) {
+          const candle = visible[hoverIndex];
+          const x = plot.x + xStep * (hoverIndex + .5);
+          context.save();
+          context.setLineDash([3, 3]);
+          context.strokeStyle = "#9ba5af";
+          context.beginPath();
+          context.moveTo(x, plot.y);
+          context.lineTo(x, plot.y + plot.height);
+          context.stroke();
+          context.restore();
+
+          const lines = [
+            formatTime(candle.start, true),
+            `O ${formatPrice(candle.open)}   H ${formatPrice(candle.high)}`,
+            `L ${formatPrice(candle.low)}   C ${formatPrice(candle.close)}`,
+            `Vol ${formatVolume(candle.volume)}`
+          ];
+          context.font = "9px Inter, -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif";
+          const boxWidth = Math.max(148, ...lines.map(line => context.measureText(line).width + 18));
+          const boxHeight = 66;
+          const boxX = x + boxWidth + 14 < plot.x + plot.width ? x + 9 : x - boxWidth - 9;
+          const boxY = plot.y + 7;
+          context.fillStyle = "rgba(255, 255, 255, .97)";
+          context.strokeStyle = "#cfd6dd";
+          roundedRect(context, boxX, boxY, boxWidth, boxHeight, 5);
+          context.fill();
+          context.stroke();
+          lines.forEach((line, index) => {
+            context.fillStyle = index === 0 ? "#384550" : "#65717c";
+            context.font = index === 0
+              ? "700 9px Inter, -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif"
+              : "9px Inter, -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif";
+            context.textAlign = "left";
+            context.textBaseline = "top";
+            context.fillText(line, boxX + 9, boxY + 8 + index * 14);
+          });
+        }
+      }
+
+      function queueDraw() {
+        if (drawPending) return;
+        drawPending = true;
+        window.requestAnimationFrame(drawChart);
+      }
+
+      function pointerToHover(clientX) {
+        const rect = canvas.getBoundingClientRect();
+        if (!candles.length || !rect.width) return -1;
+        const margins = { left: 12, right: rect.width < 480 ? 62 : 74 };
+        const plotWidth = Math.max(20, rect.width - margins.left - margins.right);
+        const visibleCount = clamp(Math.floor(plotWidth / (rect.width < 480 ? 7 : 8)), 24, 120);
+        const visibleLength = Math.min(candles.length, visibleCount);
+        const relativeX = clientX - rect.left - margins.left;
+        if (relativeX < 0 || relativeX > plotWidth) return -1;
+        return clamp(Math.floor(relativeX / (plotWidth / Math.max(1, visibleLength))), 0, visibleLength - 1);
+      }
+
+      canvas.addEventListener("pointermove", event => {
+        hoverIndex = pointerToHover(event.clientX);
+        queueDraw();
+      });
+      canvas.addEventListener("pointerleave", () => {
+        hoverIndex = -1;
+        queueDraw();
+      });
+      canvas.addEventListener("keydown", event => {
+        if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+        event.preventDefault();
+        const direction = event.key === "ArrowLeft" ? -1 : 1;
+        const plotWidth = Math.max(20, lastRenderedWidth - 12 - (lastRenderedWidth < 480 ? 62 : 74));
+        const visibleCount = clamp(Math.floor(plotWidth / (lastRenderedWidth < 480 ? 7 : 8)), 24, 120);
+        const visibleLength = Math.min(candles.length, visibleCount);
+        hoverIndex = clamp(hoverIndex < 0 ? visibleLength - 1 : hoverIndex + direction, 0, Math.max(0, visibleLength - 1));
+        queueDraw();
+      });
+
+      function applyConfig(args) {
+        const next = {
+          productId: normalizeProduct(args?.productId ?? args?.product_id),
+          interval: normalizeInterval(args?.interval),
+          height: normalizeHeight(args?.height)
+        };
+        const marketChanged = next.productId !== config.productId || next.interval !== config.interval;
+        const heightChanged = next.height !== config.height;
+        config = next;
+        terminal.style.height = `${config.height}px`;
+        document.body.style.height = `${config.height}px`;
+        updateHeader();
+        if (heightChanged) {
+          publishHeight();
+          queueDraw();
+        }
+        const signature = `${config.productId}|${config.interval}`;
+        if (marketChanged || signature !== networkSignature) startNetwork();
+      }
+
+      window.addEventListener("message", event => {
+        if (event.data?.type !== "streamlit:render") return;
+        applyConfig(event.data.args || {});
+      });
+      window.addEventListener("online", () => {
+        if (destroyed) return;
+        reconnectAttempt = 0;
+        clearReconnectTimers();
+        connectSocket(generation);
+      });
+      window.addEventListener("offline", () => {
+        setConnectionState("offline", "Browser offline");
+      });
+      document.addEventListener("visibilitychange", () => {
+        if (!document.hidden && (!socket || socket.readyState === WebSocket.CLOSED)) {
+          connectSocket(generation);
+        }
+      });
+      window.addEventListener("beforeunload", () => {
+        destroyed = true;
+        generation += 1;
+        stopNetwork();
+        if (watchdogTimer) window.clearInterval(watchdogTimer);
+      });
+
+      const resizeObserver = new ResizeObserver(() => queueDraw());
+      resizeObserver.observe(chartWrap);
+      watchdogTimer = window.setInterval(() => {
+        if (!socket || socket.readyState !== WebSocket.OPEN || !lastMessageAt) return;
+        if (Date.now() - lastMessageAt > 45000) {
+          setConnectionState("offline", "Feed stale");
+          try { socket.close(); } catch (_) { /* no-op */ }
+        }
+      }, 10000);
+
+      terminal.style.height = `${config.height}px`;
+      document.body.style.height = `${config.height}px`;
+      post("streamlit:componentReady", { apiVersion: 1 });
+      publishHeight();
+      updateHeader();
+      queueDraw();
+    })();
+  </script>
+</body>
+</html>

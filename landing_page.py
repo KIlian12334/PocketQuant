@@ -1,4 +1,4 @@
-"""Visual-only public landing page for the PocketQuant authentication gate."""
+"""Public PocketQuant landing page and Firebase authentication gate."""
 
 from __future__ import annotations
 
@@ -6,79 +6,80 @@ from typing import Any, Callable
 
 import streamlit as st
 
+import waitlist_service
+
 
 LANDING_CSS = r"""
 <style>
-:root {
-  --landing-ink:#101114; --landing-muted:#6f727a; --landing-line:rgba(16,17,20,.105);
-  --landing-blue:#5065f5; --landing-violet:#9963e9; --landing-cyan:#28bfcb;
-}
+:root{--ink:#111318;--muted:#626770;--line:#dfe2e7;--paper:#fbfcfd;--blue:#3157dc;--green:#087f5b;--amber:#d97706}
 [data-testid="stHeader"],[data-testid="stToolbar"],[data-testid="stSidebar"]{display:none!important}
-.stApp{color:var(--landing-ink);font-family:Inter,ui-sans-serif,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;background:
-  radial-gradient(circle at 9% 0%,rgba(80,101,245,.10),transparent 30rem),
-  radial-gradient(circle at 93% 11%,rgba(40,191,203,.09),transparent 27rem),#fbfbfc}
-[data-testid="stAppViewContainer"]>.main .block-container{width:min(100%,1440px);max-width:1440px;padding:1.15rem 2.25rem 2.6rem}
-.pq-land-nav{display:flex;align-items:center;justify-content:space-between;min-height:58px;margin-bottom:3.25rem}
-.pq-land-brand{display:inline-flex;align-items:center;gap:11px;color:#111216;font-size:17px;font-weight:760;letter-spacing:-.025em}
-.pq-land-mark{position:relative;width:30px;height:30px;border-radius:9px;background:#111216;box-shadow:0 8px 24px rgba(16,17,20,.16)}
-.pq-land-mark:before{content:"";position:absolute;inset:7px;border:2px solid #fff;border-top-color:var(--landing-cyan);border-right-color:var(--landing-violet);transform:rotate(45deg)}
-.pq-land-links{display:flex;align-items:center;gap:23px;font-size:13px}.pq-land-links a,.pq-land-footer a{color:#62656d;text-decoration:none;transition:color .15s ease}.pq-land-links a:hover,.pq-land-footer a:hover{color:#111216}
-.pq-land-copy{max-width:730px;padding:.4rem 1.8rem .4rem 0}.pq-land-eyebrow{display:inline-flex;align-items:center;gap:9px;margin-bottom:1.35rem;color:#4a4d55;font-size:12px;font-weight:720;letter-spacing:.08em;text-transform:uppercase}
-.pq-land-dot{width:7px;height:7px;border-radius:50%;background:linear-gradient(135deg,var(--landing-blue),var(--landing-cyan));box-shadow:0 0 0 5px rgba(80,101,245,.08)}
-.pq-land-copy h1{max-width:700px;margin:0;color:#0d0e11;font-size:clamp(3.15rem,5.3vw,5.7rem);line-height:.96;letter-spacing:-.067em;font-weight:760}
-.pq-land-gradient{color:transparent;background:linear-gradient(102deg,#3449e9 4%,#8959e5 51%,#14aebe 98%);-webkit-background-clip:text;background-clip:text}
-.pq-land-copy p{max-width:650px;margin:1.55rem 0 0;color:var(--landing-muted);font-size:clamp(1rem,1.4vw,1.18rem);line-height:1.68;letter-spacing:-.012em}
-.pq-land-pills{display:flex;flex-wrap:wrap;gap:8px;margin-top:1.75rem}.pq-land-pill{display:inline-flex;align-items:center;gap:7px;padding:8px 11px;border:1px solid var(--landing-line);border-radius:999px;background:rgba(255,255,255,.64);color:#4b4e56;font-size:12px;font-weight:620;backdrop-filter:blur(10px)}
-.pq-land-pill:before{content:"";width:5px;height:5px;border-radius:50%;background:#6c71ef}
-.st-key-pq_landing_auth_card{max-width:450px;margin-left:auto;padding:1.45rem 1.5rem 1.25rem;border:1px solid rgba(16,17,20,.11);border-radius:22px;background:rgba(255,255,255,.86);box-shadow:0 24px 80px rgba(25,29,45,.10),0 2px 8px rgba(25,29,45,.04);backdrop-filter:blur(22px)}
-.pq-auth-kicker{margin-bottom:7px;color:#777a82;font-size:11px;font-weight:720;letter-spacing:.075em;text-transform:uppercase}.pq-auth-title{margin:0;color:#111216;font-size:24px;font-weight:740;letter-spacing:-.035em}.pq-auth-copy{margin:8px 0 18px;color:#777a82;font-size:13px;line-height:1.55}
-.pq-auth-note{display:flex;align-items:center;justify-content:center;gap:6px;margin-top:2px;color:#90939a;font-size:10.5px}.pq-auth-lock{width:7px;height:7px;border:1.5px solid #92959c;border-radius:2px}
-.st-key-pq_reload_auth_controls button{min-height:31px!important;margin-top:7px!important;border:0!important;background:transparent!important;color:#777a82!important;box-shadow:none!important;font-size:11px!important;font-weight:570!important}.st-key-pq_reload_auth_controls button:hover{color:#202126!important;background:#f5f5f6!important}
-.pq-preview{position:relative;margin-top:5.3rem;padding:10px;border:1px solid rgba(16,17,20,.12);border-radius:24px;background:rgba(255,255,255,.76);box-shadow:0 36px 110px rgba(33,38,60,.11),0 3px 10px rgba(33,38,60,.04)}
-.pq-preview-label{position:absolute;top:-27px;left:4px;color:#8c8f97;font-size:10px;font-weight:680;letter-spacing:.08em;text-transform:uppercase}.pq-window{overflow:hidden;min-height:620px;border:1px solid #e4e5e8;border-radius:17px;background:#f7f7f8}
-.pq-topbar{display:grid;grid-template-columns:210px 1fr auto;align-items:center;height:58px;padding:0 18px;border-bottom:1px solid #e6e7e9;background:rgba(255,255,255,.97)}
-.pq-mini-brand{display:flex;align-items:center;gap:8px;font-size:13px;font-weight:720}.pq-mini-mark{width:21px;height:21px;border-radius:6px;background:linear-gradient(140deg,#475bef,#9a65e9 55%,#2ccbd0)}
-.pq-tabs{display:flex;justify-content:center;gap:4px}.pq-tab{padding:7px 11px;border-radius:8px;color:#747780;font-size:10px;font-weight:620}.pq-tab.active{color:#16171a;background:#efeff1}.pq-account{width:26px;height:26px;border:1px solid #dddfe3;border-radius:50%;background:#f5f5f6}
-.pq-app-layout{display:grid;grid-template-columns:210px 1fr;min-height:562px}.pq-mini-side{padding:18px 13px;border-right:1px solid #e6e7e9;background:#fbfbfc}.pq-mini-new{padding:10px 11px;border:1px solid #e0e1e4;border-radius:9px;color:#34363b;background:#fff;font-size:10px;font-weight:660}
-.pq-side-label{margin:20px 8px 8px;color:#a0a2a8;font-size:8px;font-weight:720;letter-spacing:.09em;text-transform:uppercase}.pq-project{margin:3px 0;padding:9px 8px;border-radius:8px;color:#6e7179;font-size:9px}.pq-project.active{color:#282a30;background:#f0f0f2;font-weight:640}
-.pq-mini-main{padding:23px;background:#fff}.pq-mini-heading{display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:18px}.pq-mini-heading h3{margin:0;color:#18191d;font-size:16px;letter-spacing:-.025em}.pq-mini-heading p{margin:5px 0 0;color:#96989e;font-size:9px}.pq-status{padding:6px 9px;border-radius:999px;color:#58605e;background:#eef4f2;font-size:8px;font-weight:680}
-.pq-preview-grid{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(270px,.8fr);gap:14px}.pq-mini-card{border:1px solid #e5e6e8;border-radius:13px;background:#fff}.pq-mini-cardhead{display:flex;justify-content:space-between;align-items:center;padding:13px 14px 10px;color:#72757d;font-size:8px;font-weight:700;letter-spacing:.075em;text-transform:uppercase}
-.pq-chart{height:238px;padding:3px 12px 12px}.pq-chart svg{width:100%;height:100%}.pq-metrics{display:grid;grid-template-columns:repeat(3,1fr);border-top:1px solid #ececee}.pq-metric{padding:12px 13px;border-right:1px solid #ececee}.pq-metric:last-child{border-right:0}.pq-metric span{display:block;color:#9a9ca2;font-size:7px;font-weight:680;letter-spacing:.06em;text-transform:uppercase}.pq-metric strong{display:block;margin-top:4px;color:#282a2f;font-size:13px;font-weight:690}
-.pq-chat{padding:13px}.pq-message{margin-bottom:11px;padding:10px 11px;border-radius:10px;color:#565960;background:#f5f5f6;font-size:9px;line-height:1.55}.pq-message.user{margin-left:22px;color:#fff;background:#23252a}.pq-code{padding:10px 11px;border:1px solid #e7e7ea;border-radius:9px;color:#73767d;background:#fafafa;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:7.5px;line-height:1.65}.pq-mini-disclaimer{margin:11px 2px 0;color:#aaaeb4;font-size:7.5px}
-.pq-value-strip{display:grid;grid-template-columns:repeat(4,1fr);gap:1px;margin-top:2.25rem;overflow:hidden;border:1px solid var(--landing-line);border-radius:17px;background:var(--landing-line)}.pq-value{min-height:145px;padding:22px;background:rgba(255,255,255,.84)}.pq-value-index{color:#9699a1;font-size:10px;font-weight:700}.pq-value strong{display:block;margin-top:20px;color:#222328;font-size:14px;letter-spacing:-.02em}.pq-value p{margin:7px 0 0;color:#777a82;font-size:11px;line-height:1.5}
-.pq-land-footer{display:flex;justify-content:space-between;align-items:center;gap:20px;padding:2.2rem 2px .4rem;color:#979aa1;font-size:10px}.pq-footer-links{display:flex;flex-wrap:wrap;gap:17px}
-@media(max-width:980px){[data-testid="stAppViewContainer"]>.main .block-container{padding:1rem 1.15rem 2rem}.pq-land-nav{margin-bottom:1.6rem}.pq-land-copy{padding:0 0 1.4rem}.pq-land-copy h1{font-size:clamp(3rem,11vw,5.3rem)}.st-key-pq_landing_auth_card{max-width:none;margin:0}.pq-preview{margin-top:3.8rem}.pq-preview-grid{grid-template-columns:1fr}.pq-value-strip{grid-template-columns:repeat(2,1fr)}}
-@media(max-width:680px){.pq-land-links a:nth-child(-n+2){display:none}.pq-topbar{grid-template-columns:1fr auto}.pq-tabs{display:none}.pq-app-layout{grid-template-columns:1fr}.pq-mini-side{display:none}.pq-window{min-height:510px}.pq-mini-main{padding:15px}.pq-chart{height:195px}.pq-value-strip{grid-template-columns:1fr}.pq-value{min-height:118px}.pq-land-footer{align-items:flex-start;flex-direction:column}}
-@media(prefers-reduced-motion:reduce){*,*:before,*:after{scroll-behavior:auto!important;transition:none!important;animation:none!important}}
+.stApp{color:var(--ink);font-family:Inter,ui-sans-serif,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;background:var(--paper)}
+[data-testid="stAppViewContainer"]>.main .block-container{width:min(100%,1220px);max-width:1220px;padding:1rem 2rem 3rem}
+.pq-nav{display:flex;align-items:center;justify-content:space-between;min-height:54px;border-bottom:1px solid var(--line)}
+.pq-brand{display:flex;align-items:center;gap:10px;font-size:17px;font-weight:800}.pq-mark{display:grid;place-items:center;width:29px;height:29px;border-radius:7px;background:#111318;color:#fff;font-size:13px}
+.pq-navlinks{display:flex;align-items:center;gap:20px;font-size:12px}.pq-nav a,.pq-footer a{color:var(--muted);text-decoration:none}.pq-nav a:hover,.pq-footer a:hover{color:var(--ink)}
+.pq-hero{padding:4.6rem 0 3.2rem;max-width:920px}.pq-kicker{display:flex;align-items:center;gap:8px;margin-bottom:18px;color:var(--blue);font-size:12px;font-weight:750;text-transform:uppercase}.pq-kicker:before{content:"";width:22px;height:2px;background:var(--blue)}
+.pq-hero h1{margin:0;font-size:clamp(3.7rem,8vw,7.6rem);line-height:.9;font-weight:820;letter-spacing:0}.pq-promise{max-width:810px;margin:1.55rem 0 0;font-size:clamp(1.55rem,3vw,2.65rem);line-height:1.08;font-weight:690;letter-spacing:0}.pq-promise strong{color:var(--blue)}
+.pq-sub{max-width:650px;margin:1rem 0 0;color:var(--muted);font-size:16px;line-height:1.55}.pq-risk{display:inline-flex;align-items:center;gap:8px;margin-top:1.25rem;padding:8px 0;color:#30343b;font-size:13px;font-weight:650}.pq-risk:before{content:"";width:8px;height:8px;border-radius:2px;background:var(--amber)}
+.pq-flow{display:grid;grid-template-columns:repeat(3,1fr);border-top:1px solid var(--line);border-bottom:1px solid var(--line)}.pq-step{min-height:130px;padding:22px 28px 22px 0}.pq-step+.pq-step{padding-left:28px;border-left:1px solid var(--line)}.pq-step span{color:var(--blue);font-size:11px;font-weight:800}.pq-step strong{display:block;margin-top:13px;font-size:19px}.pq-step p{margin:6px 0 0;color:var(--muted);font-size:13px;line-height:1.5}
+.pq-choice-head{padding:4rem 0 1.4rem}.pq-choice-head h2{margin:0;font-size:clamp(2rem,4vw,3.4rem);letter-spacing:0}.pq-choice-head p{margin:.65rem 0 0;color:var(--muted);font-size:15px}
+.pq-offer{height:100%;padding:24px 0;border-top:3px solid var(--ink)}.pq-offer.wait{border-color:var(--green)}.pq-offer-tag{color:var(--muted);font-size:11px;font-weight:800;text-transform:uppercase}.pq-offer h3{margin:12px 0 8px;font-size:25px}.pq-price{font-size:34px;font-weight:820}.pq-price small{color:var(--muted);font-size:13px;font-weight:600}.pq-offer p{min-height:48px;color:var(--muted);font-size:13px;line-height:1.55}.pq-benefits{display:grid;gap:9px;margin:18px 0}.pq-benefits span{font-size:13px}.pq-benefits span:before{content:"\2713";margin-right:9px;color:var(--green);font-weight:800}
+.pq-login-shell{padding:1.25rem 0}.pq-login-shell h3{margin:0 0 5px;font-size:20px}.pq-login-shell p{margin:0 0 14px;color:var(--muted);font-size:12px;line-height:1.45}.pq-auth-note{margin-top:7px;color:#81868e;font-size:10px;text-align:center}
+.st-key-pq_waitlist_form{padding:1.25rem 0}.st-key-pq_waitlist_form [data-testid="stForm"]{border:0!important;padding:0!important}.st-key-pq_waitlist_form label{font-size:12px!important}
+.pq-shared{margin-top:1rem;padding:13px 15px;border-left:3px solid var(--green);background:#eff8f4;color:#245c4b;font-size:12px;line-height:1.45}
+.pq-proof{margin-top:4rem;padding:2rem 0;border-top:1px solid var(--line)}.pq-proof h2{max-width:760px;margin:0;font-size:30px}.pq-terminal{margin-top:1.5rem;overflow:hidden;border:1px solid #20242b;border-radius:7px;background:#14171c;color:#dbe0e7;box-shadow:0 22px 55px rgba(25,30,38,.13)}.pq-terminal-top{display:flex;justify-content:space-between;padding:11px 15px;border-bottom:1px solid #2b3038;color:#929aa5;font-size:10px}.pq-terminal-body{display:grid;grid-template-columns:1fr 1fr;min-height:245px}.pq-query{padding:24px;border-right:1px solid #2b3038}.pq-query span,.pq-result span{color:#858e9a;font-size:10px;text-transform:uppercase}.pq-query p{margin:14px 0 0;font-size:17px;line-height:1.5}.pq-result{padding:24px}.pq-metrics{display:grid;grid-template-columns:repeat(2,1fr);gap:14px;margin-top:16px}.pq-metric{padding:12px;border:1px solid #303640}.pq-metric b{display:block;margin-top:5px;color:#fff;font-size:20px}.pq-metric small{color:#8f98a4;font-size:9px}.pq-fail{margin-top:14px;color:#ffbd66;font-size:12px}
+.pq-footer{display:flex;justify-content:space-between;gap:18px;padding:2.5rem 0 .5rem;color:#8a8f97;font-size:10px}.pq-footer-links{display:flex;gap:16px}
+@media(max-width:800px){[data-testid="stAppViewContainer"]>.main .block-container{padding:.8rem 1rem 2rem}.pq-navlinks a:first-child{display:none}.pq-hero{padding:3.1rem 0 2.5rem}.pq-hero h1{font-size:3rem;white-space:nowrap}.pq-flow{grid-template-columns:1fr}.pq-step{min-height:auto;padding:18px 0}.pq-step+.pq-step{padding:18px 0;border-left:0;border-top:1px solid var(--line)}.pq-terminal-body{grid-template-columns:1fr}.pq-query{border-right:0;border-bottom:1px solid #2b3038}.pq-choice-head{padding-top:3rem}.pq-footer{flex-direction:column}}
+@media(prefers-reduced-motion:reduce){*,*:before,*:after{transition:none!important;animation:none!important}}
 </style>
 """
 
 
-PREVIEW_HTML = r"""
-<section class="pq-preview" aria-label="PocketQuant interface preview">
- <div class="pq-preview-label">Interface preview · illustrative values</div>
- <div class="pq-window">
-  <div class="pq-topbar">
-   <div class="pq-mini-brand"><span class="pq-mini-mark"></span>PocketQuant</div>
-   <div class="pq-tabs"><span class="pq-tab active">Natural Language</span><span class="pq-tab">DSL Coding</span><span class="pq-tab">Research</span><span class="pq-tab">Education</span></div><span class="pq-account"></span>
-  </div>
-  <div class="pq-app-layout">
-   <aside class="pq-mini-side"><div class="pq-mini-new">＋ New strategy</div><div class="pq-side-label">Recent projects</div><div class="pq-project active">BTC momentum study</div><div class="pq-project">Gold trend structure</div><div class="pq-project">Adaptive volatility</div><div class="pq-side-label">Workspace</div><div class="pq-project">Saved DSL projects</div><div class="pq-project">Research questions</div></aside>
-   <main class="pq-mini-main">
-    <div class="pq-mini-heading"><div><h3>Natural Language Strategy Chat</h3><p>Describe, compile and inspect one reproducible historical simulation.</p></div><span class="pq-status">Simulation complete</span></div>
-    <div class="pq-preview-grid">
-     <div class="pq-mini-card">
-      <div class="pq-mini-cardhead"><span>Equity curve</span><span>BTC-USD · 1h</span></div>
-      <div class="pq-chart"><svg viewBox="0 0 760 270" preserveAspectRatio="none" role="img" aria-label="Illustrative equity curve"><defs><linearGradient id="pqArea" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#6071ef" stop-opacity=".20"/><stop offset="100%" stop-color="#6071ef" stop-opacity="0"/></linearGradient><linearGradient id="pqLine" x1="0" y1="0" x2="1" y2="0"><stop offset="0%" stop-color="#4b5eea"/><stop offset="56%" stop-color="#8d61e2"/><stop offset="100%" stop-color="#25b8c5"/></linearGradient></defs><g stroke="#ececef" stroke-width="1"><line x1="0" y1="35" x2="760" y2="35"/><line x1="0" y1="95" x2="760" y2="95"/><line x1="0" y1="155" x2="760" y2="155"/><line x1="0" y1="215" x2="760" y2="215"/><line x1="120" y1="0" x2="120" y2="250"/><line x1="280" y1="0" x2="280" y2="250"/><line x1="440" y1="0" x2="440" y2="250"/><line x1="600" y1="0" x2="600" y2="250"/></g><path d="M0 220C28 214 45 225 72 205s40-6 67-22 48 2 76-25 40-7 67-17 46 10 73-22 47-9 74-27 46 1 72-19 47 5 76-16 47-5 73-21 56-4 110-17V270H0Z" fill="url(#pqArea)"/><path d="M0 220C28 214 45 225 72 205s40-6 67-22 48 2 76-25 40-7 67-17 46 10 73-22 47-9 74-27 46 1 72-19 47 5 76-16 47-5 73-21 56-4 110-17" fill="none" stroke="url(#pqLine)" stroke-width="3" stroke-linecap="round"/></svg></div>
-      <div class="pq-metrics"><div class="pq-metric"><span>Return</span><strong>+8.42%</strong></div><div class="pq-metric"><span>Drawdown</span><strong>−3.10%</strong></div><div class="pq-metric"><span>Trades</span><strong>18</strong></div></div>
-     </div>
-     <div class="pq-mini-card"><div class="pq-mini-cardhead"><span>Strategy conversation</span><span>Audit ready</span></div><div class="pq-chat"><div class="pq-message user">Test a BTC-USD momentum strategy on 1-hour candles with a deterministic risk limit.</div><div class="pq-message">The request was compiled into PocketQuant DSL and simulated on historical candles.</div><div class="pq-code">strategy_id: btc_momentum<br>direction: long<br>entry: ema_9 crosses ema_21<br>risk: stop_loss_pct = 3</div><div class="pq-mini-disclaimer">Historical simulation only. Illustrative interface values do not predict future results.</div></div></div>
-    </div>
-   </main>
+PROOF_HTML = r"""
+<section class="pq-proof" id="how-it-works">
+ <h2>One idea. One historical reality check.</h2>
+ <div class="pq-terminal" aria-label="Illustrative PocketQuant result">
+  <div class="pq-terminal-top"><span>POCKETQUANT / NATURAL LANGUAGE</span><span>SIMULATION COMPLETE</span></div>
+  <div class="pq-terminal-body">
+   <div class="pq-query"><span>Your idea</span><p>Buy Bitcoin when the 20-day average crosses above the 50-day average. Exit on the reverse cross. Risk 2%.</p></div>
+   <div class="pq-result"><span>What the test found</span><div class="pq-metrics"><div class="pq-metric"><small>RETURN</small><b>+8.4%</b></div><div class="pq-metric"><small>MAX DRAWDOWN</small><b>-6.1%</b></div><div class="pq-metric"><small>TRADES</small><b>18</b></div><div class="pq-metric"><small>WIN RATE</small><b>44%</b></div></div><div class="pq-fail">Weak spot: most losses clustered in sideways markets.</div></div>
   </div>
  </div>
 </section>
 """
+
+
+def _render_waitlist_form() -> None:
+    with st.container(key="pq_waitlist_form"):
+        with st.form("public_waitlist", clear_on_submit=True):
+            email = st.text_input(
+                "Email address",
+                placeholder="you@example.com",
+                autocomplete="email",
+            )
+            consent = st.checkbox(
+                "Email me when the more stable release is ready and about my founding discount."
+            )
+            submitted = st.form_submit_button(
+                "Join the waitlist",
+                type="primary",
+                use_container_width=True,
+            )
+        if submitted:
+            try:
+                result = waitlist_service.join_waitlist(
+                    email,
+                    marketing_consent=consent,
+                )
+            except ValueError as exc:
+                st.error(str(exc))
+            except Exception:
+                st.error("The waitlist is temporarily unavailable. Please try again.")
+            else:
+                if result["already_joined"]:
+                    st.success("You are already on the list. Your discount is reserved.")
+                else:
+                    st.success("You are on the list. We will email you when the stable release is ready.")
 
 
 def render_login_landing(
@@ -88,13 +89,7 @@ def render_login_landing(
     logout_nonce: str,
     legal_urls: dict[str, str],
 ) -> dict | None:
-    """Restore Firebase before making the public login interface visible.
-
-    Streamlit session state is process-local. If an instance is replaced, the
-    browser can reconnect without ``auth_uid`` even though Firebase still has a
-    valid local session. A hidden bootstrap component resolves that client state
-    before the landing page is eligible to render.
-    """
+    """Render the public offer after Firebase session restoration completes."""
 
     auth_render = int(st.session_state.get("_auth_controls_render", 0) or 0)
     bootstrap_result = auth_component(
@@ -111,73 +106,78 @@ def render_login_landing(
     )
     if bootstrap_event == "authenticated":
         return bootstrap_result
-    if bootstrap_event != "signed_out":
+    bootstrap_failed = bootstrap_event == "auth_error"
+    if bootstrap_event not in {"signed_out", "auth_error"}:
         st.markdown(
-            """
-            <style>
-            .pq-auth-restoring {
-                min-height: 68vh; display: grid; place-items: center;
-                color: #696c74; text-align: center;
-            }
-            .pq-auth-restoring span {
-                display: inline-block; width: 8px; height: 8px;
-                margin-right: 8px; border-radius: 50%; background: #6071ef;
-                animation: pqAuthPulse 1.1s ease-in-out infinite;
-            }
-            @keyframes pqAuthPulse { 50% { opacity: .28; transform: scale(.72); } }
-            </style>
-            <div class="pq-auth-restoring"><div><span></span>Restoring your session…</div></div>
-            """,
+            '<div style="min-height:68vh;display:grid;place-items:center;color:#626770">Restoring your session...</div>',
             unsafe_allow_html=True,
         )
         return bootstrap_result if isinstance(bootstrap_result, dict) else None
 
     st.markdown(LANDING_CSS, unsafe_allow_html=True)
     st.markdown(
-        f'<nav class="pq-land-nav"><div class="pq-land-brand"><span class="pq-land-mark"></span>PocketQuant</div><div class="pq-land-links"><a href="#pq-platform-preview">Platform</a><a href="{legal_urls["terms"]}">Terms</a><a href="{legal_urls["privacy"]}">Privacy</a></div></nav>',
+        f'<nav class="pq-nav"><div class="pq-brand"><span class="pq-mark">PQ</span>PocketQuant</div><div class="pq-navlinks"><a href="#how-it-works">How it works</a><a href="{legal_urls["terms"]}">Terms</a><a href="{legal_urls["privacy"]}">Privacy</a></div></nav>',
         unsafe_allow_html=True,
     )
-    hero, auth = st.columns([1.55, .85], gap="large", vertical_alignment="center")
-    with hero:
+    st.markdown(
+        """<section class="pq-hero"><div class="pq-kicker">Strategy simulation in seconds</div><h1>PocketQuant</h1><div class="pq-promise">If you can describe your idea, <strong>we can simulate it.</strong> In seconds.</div><p class="pq-sub">See what your strategy would have done, where it lost money, and whether the idea survives contact with historical data.</p><div class="pq-risk">Paid beta: potentially way cheaper than trading an untested strategy.</div></section>""",
+        unsafe_allow_html=True,
+    )
+    st.markdown(
+        """<section class="pq-flow"><div class="pq-step"><span>01</span><strong>Describe it.</strong><p>Write the strategy the way you would explain it to another person.</p></div><div class="pq-step"><span>02</span><strong>Wait about 20 seconds.</strong><p>PocketQuant turns the idea into rules and runs the historical simulation.</p></div><div class="pq-step"><span>03</span><strong>See what happened.</strong><p>Inspect every trade, the drawdown, and exactly where the strategy failed.</p></div></section>""",
+        unsafe_allow_html=True,
+    )
+    st.markdown(
+        '<section class="pq-choice-head"><h2>Start now, or wait for fewer rough edges.</h2><p>Both options reserve the same exclusive founding lifetime discount.</p></section>',
+        unsafe_allow_html=True,
+    )
+
+    paid, waiting = st.columns(2, gap="large")
+    with paid:
         st.markdown(
-            """<section class="pq-land-copy"><div class="pq-land-eyebrow"><span class="pq-land-dot"></span>Deterministic strategy research</div><h1>From market idea to <span class="pq-land-gradient">reproducible test.</span></h1><p>Describe a strategy in plain language, inspect the exact DSL and run it through a deterministic historical simulation engine. Research observations, build complex logic and keep every experiment auditable.</p><div class="pq-land-pills"><span class="pq-land-pill">Natural language</span><span class="pq-land-pill">Auditable DSL</span><span class="pq-land-pill">Historical research</span><span class="pq-land-pill">Cloud-saved projects</span></div></section>""",
+            """<section class="pq-offer"><div class="pq-offer-tag">Paid beta / available now</div><h3>Test ideas today</h3><div class="pq-price">EUR 6.99 <small>/ month</small></div><p>Use the full research workspace while the product is still improving.</p><div class="pq-benefits"><span>Unlimited idea simulations</span><span>Full strategy and research workspace</span><span>Founding price for your uninterrupted subscription</span><span>Cancel monthly</span></div></section><div class="pq-login-shell"><h3>Sign in or create your account</h3><p>Checkout appears inside your account after sign-in.</p></div>""",
             unsafe_allow_html=True,
         )
-    with auth:
-        with st.container(key="pq_landing_auth_card"):
-            st.markdown(
-                '<div class="pq-auth-kicker">Your research workspace</div><h2 class="pq-auth-title">Enter PocketQuant</h2><p class="pq-auth-copy">Sign in to continue to your strategy chats, DSL projects and historical research.</p>',
-                unsafe_allow_html=True,
-            )
-            result = auth_component(
-                firebaseConfig=firebase_config,
-                logoutNonce=logout_nonce,
-                showControls=True,
-                key=f"firebase_auth_gate_{auth_render}",
-                default=None,
-            )
-            st.markdown('<div class="pq-auth-note"><span class="pq-auth-lock"></span>Authentication is verified server-side.</div>', unsafe_allow_html=True)
-            if st.button(
-                "Reload sign-in controls",
-                key="pq_reload_auth_controls",
-                use_container_width=True,
-                help="Use this if the sign-in controls did not load completely.",
-            ):
-                st.session_state._auth_controls_render = auth_render + 1
-                st.rerun()
+        result = auth_component(
+            firebaseConfig=firebase_config,
+            logoutNonce=logout_nonce,
+            showControls=True,
+            key=f"firebase_auth_gate_{auth_render}",
+            default=None,
+        )
+        st.markdown(
+            '<div class="pq-auth-note">Secure sign-in. Payment is handled by Stripe.</div>',
+            unsafe_allow_html=True,
+        )
+        if st.button(
+            "Reload sign-in controls",
+            key="pq_reload_auth_controls",
+            use_container_width=True,
+            help="Reload the account controls if they did not appear.",
+        ):
+            st.session_state._auth_controls_render = auth_render + 1
+            st.rerun()
+
+    with waiting:
+        st.markdown(
+            """<section class="pq-offer wait"><div class="pq-offer-tag">Waitlist / no payment</div><h3>Wait for the stable release</h3><div class="pq-price">Free <small>to join</small></div><p>Get one email when more features are live and the most likely beta bugs are fixed.</p><div class="pq-benefits"><span>No charge today</span><span>Release reminder by email</span><span>Same founding lifetime discount reserved</span><span>No account required yet</span></div></section>""",
+            unsafe_allow_html=True,
+        )
+        _render_waitlist_form()
+        st.markdown(
+            '<div class="pq-shared"><strong>Same founding offer.</strong> Paid beta users get it now. Waitlist members can claim it when the more stable release opens.</div>',
+            unsafe_allow_html=True,
+        )
 
     auth_event = str(result.get("event", "")) if isinstance(result, dict) else ""
     if auth_event == "signed_out":
-        st.markdown('<div id="pq-platform-preview"></div>', unsafe_allow_html=True)
-        st.markdown(PREVIEW_HTML, unsafe_allow_html=True)
+        st.markdown(PROOF_HTML, unsafe_allow_html=True)
         st.markdown(
-            """<section class="pq-value-strip"><div class="pq-value"><span class="pq-value-index">01</span><strong>Describe the idea</strong><p>Start in natural language without learning syntax before the first experiment.</p></div><div class="pq-value"><span class="pq-value-index">02</span><strong>Inspect the definition</strong><p>Every generated strategy remains visible as deterministic, copyable DSL.</p></div><div class="pq-value"><span class="pq-value-index">03</span><strong>Simulate historically</strong><p>The engine compiles conditions and replays them against historical data.</p></div><div class="pq-value"><span class="pq-value-index">04</span><strong>Research before coding</strong><p>Measure historical events and outcomes separately from trade simulation.</p></div></section>""",
+            f'<footer class="pq-footer"><span>2026 PocketQuant / Historical simulation software, not investment advice.</span><span class="pq-footer-links"><a href="{legal_urls["terms"]}">Terms</a><a href="{legal_urls["privacy"]}">Privacy</a><a href="{legal_urls["imprint"]}">Imprint</a></span></footer>',
             unsafe_allow_html=True,
         )
-        st.markdown(
-            f'<footer class="pq-land-footer"><span>© 2026 PocketQuant · Historical simulation and research software</span><span class="pq-footer-links"><a href="{legal_urls["terms"]}">Nutzungsbedingungen</a><a href="{legal_urls["privacy"]}">Datenschutz</a><a href="{legal_urls["imprint"]}">Impressum</a></span></footer>',
-            unsafe_allow_html=True,
-        )
+    elif bootstrap_failed:
+        st.caption("Session restore timed out. Sign in below to continue.")
     elif auth_event != "authenticated":
-        st.caption("Restoring your existing session…")
+        st.caption("Restoring your existing session...")
     return result if isinstance(result, dict) else None

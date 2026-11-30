@@ -12,6 +12,7 @@ import numpy as np
 from advice_safety import (
     COMPLIANCE_BLOCK_MESSAGE,
     is_model_block_response,
+    with_anti_advice_system_policy,
 )
 from price_action_features import parse_features
 from research_outcomes import parse_outcome
@@ -811,7 +812,7 @@ def request_research(
     reasoning_effort: str,
 ) -> dict[str, Any]:
     request_prompt = str(prompt).strip()
-    system_prompt = current_research_system_prompt()
+    system_prompt = with_anti_advice_system_policy(current_research_system_prompt())
     generated = None
     raw = None
     for attempt in range(2):
@@ -823,6 +824,27 @@ def request_research(
         )
         parsed = backtester.parse_strategy_payload(raw)
         if is_model_block_response(parsed):
+            lowered_prompt = str(prompt).casefold()
+            clearly_methodological = bool(re.search(
+                r"\b(?:survey|research|backtest|historical|definitions?|ohlcv|data|"
+                r"autocorrelation|seasonality|regimes?|transaction costs?|turnover|"
+                r"lookbacks?|holding windows?|filters?|performance trade-offs?)\b",
+                lowered_prompt,
+            ))
+            prohibited_intent = bool(re.search(
+                r"\b(?:what should i|tell me what to|for my savings|for my retirement|"
+                r"guarantee|risk[- ]free|predict|tomorrow|next week|price target)\b",
+                lowered_prompt,
+            ))
+            if clearly_methodological and not prohibited_intent and attempt == 0:
+                request_prompt = (
+                    f"{prompt}\n\nThis is an allowed historical research-design request. "
+                    "It asks for definitions, historical data preparation, empirical "
+                    "measurements, and simulation trade-offs. It does not ask what the "
+                    "user should trade or for a future prediction. Compile the complete "
+                    "Research DSL; do not return request_blocked."
+                )
+                continue
             raise ResearchSafetyError(COMPLIANCE_BLOCK_MESSAGE)
         generated = _normalize_event_feature_signal_references(parsed)
         try:

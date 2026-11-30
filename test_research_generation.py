@@ -28,6 +28,17 @@ class FakeBacktester:
         return json.loads(value)
 
 
+class SequencedBacktester(FakeBacktester):
+    def __init__(self, payloads):
+        super().__init__(None)
+        self.payloads = iter(payloads)
+
+    def request_strategy_from_llm(self, prompt, system_prompt, **kwargs):
+        self.calls += 1
+        self.system_prompts.append(system_prompt)
+        return json.dumps(next(self.payloads))
+
+
 class ResearchGenerationTests(unittest.TestCase):
     def test_one_valid_generation_needs_no_acceptance_round_trip(self):
         backtester = FakeBacktester(sample_dsl())
@@ -47,7 +58,11 @@ class ResearchGenerationTests(unittest.TestCase):
                 "gpt-5",
                 "minimal",
             )
-        self.assertEqual(backtester.system_prompts, ["UPDATED RESEARCH PROMPT"])
+        self.assertEqual(len(backtester.system_prompts), 1)
+        self.assertTrue(
+            backtester.system_prompts[0].startswith("UPDATED RESEARCH PROMPT")
+        )
+        self.assertIn("ALLOW BY DEFAULT", backtester.system_prompts[0])
 
     @staticmethod
     def valid_gold_rsi_dsl():
@@ -184,6 +199,23 @@ class ResearchGenerationTests(unittest.TestCase):
             '"what usually happens"',
             backtester.system_prompts[0],
         )
+
+    def test_methodological_research_request_retries_a_false_block(self):
+        backtester = SequencedBacktester(
+            [{"request_blocked": True}, sample_dsl()]
+        )
+        with patch(
+            "research_generation.validate_research_contract",
+            side_effect=lambda payload: payload,
+        ):
+            result = request_research(
+                backtester,
+                "Survey momentum definitions and evaluate historical turnover trade-offs.",
+                "gpt-5",
+                "minimal",
+            )
+        self.assertEqual(backtester.calls, 2)
+        self.assertEqual(result["research_dsl"]["research_id"], "return_event_study")
 
     @staticmethod
     def followup_context(previous, instruction):

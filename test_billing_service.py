@@ -65,7 +65,9 @@ def test_subscription_access_never_includes_live_terminal(monkeypatch):
     assert tier == billing_service.ACCESS_SUBSCRIBER
     assert billing_service.can_access_live_terminal(tier) is False
     assert "Live Terminal" not in billing_service.workspace_options_for_access_tier(tier)
-    assert "Lite NL" in billing_service.workspace_options_for_access_tier(tier)
+    assert "LiteScript" in billing_service.workspace_options_for_access_tier(tier)
+    assert "DSL Coding" not in billing_service.workspace_options_for_access_tier(tier)
+    assert "Education" in billing_service.workspace_options_for_access_tier(tier)
     assert "Live Terminal" in billing_service.workspace_options_for_access_tier(
         billing_service.ACCESS_BETA
     )
@@ -90,7 +92,7 @@ def test_active_premium_plus_grant_has_private_beta_access(monkeypatch):
     assert "Live Terminal" in billing_service.workspace_options_for_access_tier(tier)
 
 
-def test_authenticated_account_without_entitlement_gets_nl_only_free_access(monkeypatch):
+def test_authenticated_account_without_entitlement_gets_litescript_learning_access(monkeypatch):
     configure_billing(monkeypatch)
 
     tier = billing_service.resolve_access_tier(
@@ -101,7 +103,9 @@ def test_authenticated_account_without_entitlement_gets_nl_only_free_access(monk
 
     assert tier == billing_service.ACCESS_FREE
     assert billing_service.workspace_options_for_access_tier(tier) == [
-        "Natural Language"
+        "LiteScript",
+        "Education",
+        "LiteScript Academy",
     ]
     assert billing_service.can_access_live_terminal(tier) is False
 

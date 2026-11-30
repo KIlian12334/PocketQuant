@@ -293,6 +293,8 @@ _RISK_KEYS = {
     "take_profit": "take_profit_pct", "tp": "take_profit_pct",
     "max_drawdown": "max_drawdown_pct", "max_daily_loss": "max_daily_loss_pct",
     "max_weekly_loss": "max_weekly_loss_pct", "max_monthly_loss": "max_monthly_loss_pct",
+    "risk_per_trade": "risk_per_trade_pct", "position_risk": "risk_per_trade_pct",
+    "max_position_size": "max_position_size_pct", "max_position": "max_position_size_pct",
 }
 
 
@@ -446,6 +448,10 @@ def _risk_statements(body: str, *, line_number: int) -> str:
         "max_daily_loss": "max_daily_loss",
         "max_weekly_loss": "max_weekly_loss",
         "max_monthly_loss": "max_monthly_loss",
+        "risk_per_trade": "risk_per_trade",
+        "position_risk": "risk_per_trade",
+        "max_position_size": "max_position_size",
+        "max_position": "max_position_size",
     }
     for item in _split_top_level(body, ","):
         normalized = item.strip()

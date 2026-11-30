@@ -29,6 +29,11 @@ def test_auth_component_supports_google_email_and_streamlit_protocol():
     assert 'class="google-mark"' in html
     assert "showControls" in html
     assert "setControlsVisible" in html
+    assert 'class="auth" style="display: none"' in html
+    assert "let controlsVisible = false" in html
+    assert 'event: "auth_error"' in html
+    assert "Session restore timed out" in html
+    assert html.index("streamlit:componentReady") < html.index("loadFirebase()")
 
 
 def test_login_landing_contains_preview_and_unchanged_auth_gate():
@@ -36,9 +41,12 @@ def test_login_landing_contains_preview_and_unchanged_auth_gate():
         encoding="utf-8"
     )
 
-    assert "From market idea to" in source
-    assert "pq-preview" in source
-    assert "Interface preview · illustrative values" in source
+    assert "If you can describe your idea" in source
+    assert "Wait about 20 seconds" in source
+    assert "Paid beta / available now" in source
+    assert "Waitlist / no payment" in source
+    assert "pq-terminal" in source
+    assert "waitlist_service.join_waitlist" in source
     assert "auth_component(" in source
     assert 'key=f"firebase_auth_bootstrap_{auth_render}"' in source
     assert "showControls=False" in source

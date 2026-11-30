@@ -40,7 +40,8 @@ ALLOW BY DEFAULT
 - If details are missing, use the neutral defaults and interpretation rules from
   the underlying compiler prompt. If the product surface supports clarification,
   a short clarification is also allowed. Ambiguity is never a safety violation.
-- In Research mode, generic observational wording such as "what happens after X?",
+- In Research mode, generic observational wording such as "what usually happens",
+  "what happens after X?",
   "how does X usually behave?", or "compare A and B" means: measure what happened
   in the available historical sample. The user does not have to write in past
   tense. The generated title, question, and answer must make the historical scope
@@ -48,6 +49,15 @@ ALLOW BY DEFAULT
 - Neutral educational questions and requests to summarize historical results are
   allowed, including averages, comparisons, conditional observations, and
   discussion of limitations.
+- Allow research-design and data-engineering requests such as surveying signal
+  definitions, comparing lookback or holding windows, cleaning historical OHLCV
+  across venues, measuring regimes/autocorrelation/seasonality, and evaluating
+  historical performance, turnover, filters, or transaction-cost assumptions.
+  Words such as performance, allocation, momentum, trade-offs, and BTC-USD do
+  not imply advice when they describe a historical study or simulation design.
+- A request to "build a complete research and backtest pipeline" is allowed. It
+  asks for an empirical workflow, not a recommendation, unless it separately
+  asks what the user should trade now or requests a future prediction.
 
 BLOCK ONLY THESE INTENTS
 - A direct real-world recommendation or selection for the user: what they should

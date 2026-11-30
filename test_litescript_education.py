@@ -55,10 +55,18 @@ def test_beginner_path_uses_the_chart_observation_model_and_builds_an_sma_script
         "sma_condition",
         "sma_actions",
         "sma_complete",
+        "sma_blank_build",
     ):
         assert chapter_id in by_id
     assert "cross_above(fast, slow)" in by_id["sma_condition"]["example"]
     assert "entry = trend_started" in by_id["sma_actions"]["example"]
+    assert "only requirements as comments" in by_id["sma_blank_build"]["lesson"]
+    assert "# 1. Choose BTCUSD" in by_id["sma_blank_build"]["starter"]
+
+
+def test_course_teaches_only_litescript_not_the_internal_compiled_format():
+    assert "compatibility" not in {chapter["id"] for chapter in LITESCRIPT_CHAPTERS}
+    assert "legacy" not in {entry["name"] for entry in LITESCRIPT_REFERENCE_ENTRIES}
 
 
 def test_every_advanced_feature_lookup_explains_its_inputs():
@@ -104,4 +112,4 @@ def test_paid_workspaces_expose_both_new_areas_without_expanding_free_access():
     assert "LiteScript Academy" in paid
     assert billing_service.workspace_options_for_access_tier(
         billing_service.ACCESS_FREE
-    ) == ["Natural Language"]
+    ) == ["LiteScript", "Education", "LiteScript Academy"]

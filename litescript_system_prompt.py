@@ -92,7 +92,7 @@ def _reference_catalogue() -> str:
 
 _MINIMAL_SOURCE = """use BTCUSD, 1h
 long when rsi(14) crosses_above 50
-risk: stop = 4%, once_per_setup"""
+risk: stop = 4%, risk_per_trade = 0.5%, max_position_size = 10%, max_daily_loss = 2%, max_weekly_loss = 5%, max_monthly_loss = 10%, once_per_setup"""
 
 
 _MULTI_ASSET_SOURCE = """use BTCUSD, 1h as btc
@@ -102,7 +102,7 @@ relative_z = zscore(ratio, 50)
 long when relative_z < -2
 exit when relative_z crosses_above 0
 execution = close(eth)
-risk: stop = 5%, once_per_setup"""
+risk: stop = 5%, risk_per_trade = 0.5%, max_position_size = 10%, max_daily_loss = 2%, max_weekly_loss = 5%, max_monthly_loss = 10%, once_per_setup"""
 
 
 _EVENT_SOURCE = """use BTCUSD, 1h
@@ -337,9 +337,13 @@ CONDITIONS AND ACTIONS
   study with no entry rule.
 - In multi-asset programs, explicitly set execution to the traded market. A
   condition may use other markets without changing the traded market.
-- Add only risk rules requested by the user or required to complete an explicitly
-  requested rule. Compact risk is `risk: stop = 4%, once_per_setup`. Available
-  risk/configuration forms are listed in the catalogue.
+- Every generated strategy must state its sizing even when the user does not ask.
+  Use `risk_per_trade = 0.5%`, `max_position_size = 10%`,
+  `max_daily_loss = 2%`, `max_weekly_loss = 5%`,
+  `max_monthly_loss = 10%`, and `once_per_setup` by default. Keep a requested
+  stop or target alongside these controls. Change these defaults only when the
+  user explicitly requests different valid sizing. Never enlarge sizing to
+  improve a backtest. These are modeled exposure controls, not loss guarantees.
 
 DATAFRAME FEATURES
 - OHLCV and indicators are NumericSeries. Advanced functions add new numerical
@@ -391,7 +395,8 @@ Build in this dependency order. Do not skip a type conversion:
 6. Convert numerical rows to Condition using comparison or crossing. Combine
    only Conditions with Boolean operators.
 7. Assign `long/short when`, `entry`, `pause`, and `exit`; explicitly select
-   execution in every multi-asset program; then add requested risk/config.
+   execution in every multi-asset program; then add the mandatory conservative
+   sizing and loss controls.
 
 Canonical structural chain:
 `low()` [PriceSeries] -> `pivot_price` [PointSeries] -> `trend_points`

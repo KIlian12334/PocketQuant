@@ -1,0 +1,18 @@
+FROM europe-west1-docker.pkg.dev/betatest-pocketquant/cloud-run-source-deploy/pocketquant/betatest:9952427a3c437c6ea4fc5c86602152e62cf49410
+
+COPY landing_page.py waitlist_service.py /app/
+COPY auth_component/index.html /app/auth_component/index.html
+COPY agent_workspace_component /app/agent_workspace_component
+COPY coinbase_chart_component /app/coinbase_chart_component
+COPY .stable_ui_overlay/frontend.py /app/frontend.py
+COPY .stable_ui_overlay/billing_service.py /app/billing_service.py
+COPY .stable_ui_overlay/legal_terms.py /app/legal_terms.py
+COPY .stable_ui_overlay/litescript_education.py /app/litescript_education.py
+COPY quant_course.py /app/quant_course.py
+COPY execution_control.py /app/execution_control.py
+COPY agent_orchestrator.py /app/agent_orchestrator.py
+COPY cloud_persistence.py /app/cloud_persistence.py
+COPY quant_script.py litescript_system_prompt.py lite_nl_generation.py dsl_editor_assistant.py litescript_education.py /app/
+COPY advice_safety.py research_generation.py research_engine.py /app/
+COPY apply_position_sizing_patch.py /tmp/apply_position_sizing_patch.py
+RUN python /tmp/apply_position_sizing_patch.py && rm /tmp/apply_position_sizing_patch.py

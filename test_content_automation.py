@@ -8,6 +8,7 @@ import unittest
 import pandas as pd
 
 from content_automation.backtest_runner import BacktestArtifact, assert_publishable, compute_metrics
+from content_automation.carousel import ensure_caption_hashtags
 from content_automation.storage import LocalArtifactStore, daily_prefix
 from content_automation.strategy_generator import deterministic_mode
 
@@ -44,6 +45,20 @@ class ContentAutomationTests(unittest.TestCase):
             store.put_json(key, {"status": "ready"})
             self.assertTrue(store.exists(key))
             self.assertEqual(store.get_json(key)["status"], "ready")
+
+    def test_caption_always_ends_with_relevant_hashtags(self):
+        caption = ensure_caption_hashtags(
+            "A neutral historical result.\n\n#Bitcoin",
+            strategy_text="BTCUSD RSI strategy",
+        )
+        final_line = caption.splitlines()[-1]
+        tags = final_line.split()
+        self.assertGreaterEqual(len(tags), 5)
+        self.assertLessEqual(len(tags), 8)
+        self.assertIn("#PocketQuant", tags)
+        self.assertIn("#Backtesting", tags)
+        self.assertIn("#Bitcoin", tags)
+        self.assertIn("#RSI", tags)
 
 
 if __name__ == "__main__":

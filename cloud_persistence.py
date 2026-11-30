@@ -9,10 +9,11 @@ survive Cloud Run revisions and browser changes.
 from __future__ import annotations
 
 import copy
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from functools import lru_cache
 import hashlib
 import json
+import math
 import os
 import re
 from typing import Any
@@ -27,6 +28,7 @@ WORKSPACE_COLLECTIONS = (
     "research_chats",
     "dsl_projects",
     "litescript_projects",
+    "agent_runs",
     "state",
 )
 
@@ -54,6 +56,10 @@ PREFERENCE_KEYS = (
     "calibration_percent",
     "test_window_percent",
     "workspace_mode",
+    "agent_workspace_graph",
+    "agent_workspace_messages",
+    "agent_workspaces",
+    "active_agent_workspace_id",
 )
 
 
@@ -86,9 +92,111 @@ def profile_document_id_from_uid(uid: str) -> str:
     return hashlib.sha256(f"firebase:{normalized}".encode("utf-8")).hexdigest()[:40]
 
 
+def _parse_utc_timestamp(value: Any) -> datetime | None:
+    try:
+        parsed = datetime.fromisoformat(str(value or "").replace("Z", "+00:00"))
+    except (TypeError, ValueError):
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc)
+
+
+def claim_agent_run(
+    profile_id: str,
+    workspace_id: str,
+    run_id: str,
+    owner_id: str,
+    *,
+    lease_seconds: int = 600,
+    client=None,
+) -> bool:
+    """Atomically claim or renew one workspace run across browser sessions."""
+
+    from google.cloud import firestore
+
+    client = client or _firestore_client()
+    reference = (
+        _profile_reference(client, profile_id)
+        .collection("agent_runs")
+        .document(str(workspace_id))
+    )
+    now = datetime.now(timezone.utc)
+    expires_at = now + timedelta(seconds=max(60, int(lease_seconds)))
+    transaction = client.transaction()
+
+    @firestore.transactional
+    def claim(transaction):
+        snapshot = reference.get(transaction=transaction)
+        current = snapshot.to_dict() or {} if snapshot.exists else {}
+        current_expiry = _parse_utc_timestamp(current.get("expires_at"))
+        owned_elsewhere = (
+            str(current.get("run_id", "")) == str(run_id)
+            and str(current.get("owner_id", "")) not in {"", str(owner_id)}
+            and current_expiry is not None
+            and current_expiry > now
+        )
+        if owned_elsewhere:
+            return False
+        transaction.set(reference, {
+            "run_id": str(run_id),
+            "owner_id": str(owner_id),
+            "status": "running",
+            "updated_at": now.isoformat(timespec="seconds"),
+            "expires_at": expires_at.isoformat(timespec="seconds"),
+        })
+        return True
+
+    return bool(claim(transaction))
+
+
+def release_agent_run(
+    profile_id: str,
+    workspace_id: str,
+    run_id: str,
+    owner_id: str,
+    *,
+    client=None,
+) -> None:
+    """Release a lease only when it still belongs to this execution owner."""
+
+    from google.cloud import firestore
+
+    client = client or _firestore_client()
+    reference = (
+        _profile_reference(client, profile_id)
+        .collection("agent_runs")
+        .document(str(workspace_id))
+    )
+    transaction = client.transaction()
+
+    @firestore.transactional
+    def release(transaction):
+        snapshot = reference.get(transaction=transaction)
+        current = snapshot.to_dict() or {} if snapshot.exists else {}
+        if (
+            str(current.get("run_id", "")) != str(run_id)
+            or str(current.get("owner_id", "")) != str(owner_id)
+        ):
+            return
+        now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        transaction.set(reference, {
+            **current,
+            "status": "released",
+            "updated_at": now,
+            "expires_at": now,
+        })
+
+    release(transaction)
+
+
 def _json_safe(value: Any) -> Any:
-    if value is None or isinstance(value, (str, int, float, bool)):
+    if value is None or isinstance(value, (str, bool)):
         return value
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
     if isinstance(value, dict):
         return {
             str(key): _json_safe(nested)
@@ -98,9 +206,12 @@ def _json_safe(value: Any) -> Any:
         return [_json_safe(item) for item in value]
     if hasattr(value, "item"):
         try:
-            return _json_safe(value.item())
+            scalar = value.item()
         except (TypeError, ValueError):
             pass
+        else:
+            if scalar is not value:
+                return _json_safe(scalar)
     if isinstance(value, datetime):
         return value.astimezone(timezone.utc).isoformat()
     return str(value)
@@ -333,7 +444,8 @@ def compact_workspace(state: Any) -> dict:
 
 def workspace_fingerprint(workspace: dict) -> str:
     encoded = json.dumps(
-        workspace,
+        _json_safe(workspace),
+        allow_nan=False,
         ensure_ascii=False,
         sort_keys=True,
         separators=(",", ":"),

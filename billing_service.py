@@ -30,12 +30,10 @@ EXPECTED_UNIT_AMOUNT = 699
 EXPECTED_INTERVAL = "month"
 NON_LIVE_WORKSPACES = (
     "Natural Language",
-    "Lite NL",
     "LiteScript",
-    "DSL Coding",
     "Research",
-    "LiteScript Academy",
     "Education",
+    "LiteScript Academy",
 )
 
 
@@ -283,7 +281,7 @@ def workspace_options_for_access_tier(access_tier: str) -> list[str]:
     if str(access_tier) == ACCESS_NONE:
         return []
     if str(access_tier) == ACCESS_FREE:
-        return ["Natural Language"]
+        return ["LiteScript", "Education", "LiteScript Academy"]
     options = list(NON_LIVE_WORKSPACES)
     if can_access_live_terminal(access_tier):
         options.insert(4, "Live Terminal")

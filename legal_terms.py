@@ -82,7 +82,7 @@ def precontract_markdown(profile: dict[str, str]) -> str:
 
 {_provider_block(profile)}
 
-Das Abonnement umfasst Natural Language, DSL Coding, Research, Education,
+Das Abonnement umfasst den Strategie-Dialog, LiteScript, Research und die LiteScript-Lernumgebung,
 Cloud-Speicherung und historische Backtests mit den jeweils im Produkt
 ausgewiesenen Krypto-Marktdaten. **Yahoo-Finance-Daten, Live Terminal,
 Live Deployment, Anlageberatung, Handelsausführung und eine Erfolgsgarantie
@@ -144,9 +144,9 @@ untersuchen, regelbasierte Beschreibungen erstellen und Backtests simulieren
 können. Im Abonnement enthalten sind:
 
 - Natural Language Strategy Chat,
-- DSL Coding und deterministische Backtests,
+- LiteScript und deterministische Backtests,
 - Research,
-- Education sowie
+- die LiteScript-Lernumgebung sowie
 - Cloud-Speicherung unterstützter Chats und Projekte.
 
 Für Abonnementkonten ist der Marktdatenzugriff auf die im Produkt ausgewiesenen

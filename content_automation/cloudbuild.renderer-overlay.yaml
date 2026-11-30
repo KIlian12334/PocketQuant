@@ -1,0 +1,17 @@
+steps:
+  - name: gcr.io/cloud-builders/docker
+    args:
+      - build
+      - -f
+      - content_automation/Dockerfile.renderer-overlay
+      - -t
+      - europe-west1-docker.pkg.dev/$PROJECT_ID/content-jobs/pocketquant-content-renderer:$BUILD_ID
+      - .
+  - name: gcr.io/cloud-builders/docker
+    args:
+      - push
+      - europe-west1-docker.pkg.dev/$PROJECT_ID/content-jobs/pocketquant-content-renderer:$BUILD_ID
+images:
+  - europe-west1-docker.pkg.dev/$PROJECT_ID/content-jobs/pocketquant-content-renderer:$BUILD_ID
+options:
+  logging: CLOUD_LOGGING_ONLY

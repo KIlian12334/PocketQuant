@@ -1,0 +1,75 @@
+steps:
+  - name: gcr.io/cloud-builders/docker
+    args:
+      - build
+      - -f
+      - Dockerfile.landing-overlay
+      - -t
+      - europe-west1-docker.pkg.dev/$PROJECT_ID/cloud-run-source-deploy/pocketquant/landing:$BUILD_ID
+      - .
+  - name: europe-west1-docker.pkg.dev/$PROJECT_ID/cloud-run-source-deploy/pocketquant/landing:$BUILD_ID
+    entrypoint: python
+    args:
+      - -c
+      - |
+        import os
+        import sys
+        os.chdir("/app")
+        sys.path[:] = ["/app"] + [path for path in sys.path if path not in {"", "/workspace"}]
+        import py_compile
+        for path in (
+            "/app/frontend.py",
+            "/app/agent_orchestrator.py",
+            "/app/execution_control.py",
+            "/app/landing_page.py",
+        ):
+            py_compile.compile(path, doraise=True)
+        import agent_orchestrator
+        import cloud_persistence
+        import execution_control
+        import lite_nl_generation
+        import json
+        import math
+        import numpy as np
+        import pandas as pd
+        import research_engine
+        from quant_script import compile_litescript
+        compiled = compile_litescript(
+            "use BTCUSD, 1h\n"
+            "long when rsi(14) crosses_above 50\n"
+            "exit when rsi(14) crosses_below 45\n"
+            "risk: stop = 4%, risk_per_trade = 0.5%, "
+            "max_position_size = 10%, max_drawdown = 15%, once_per_setup",
+            validate=True,
+        )
+        assert compiled["risk_management"]["risk_per_trade_pct"] == 0.5
+        assert compiled["risk_management"]["max_position_size_pct"] == 10.0
+        strict_workspace = cloud_persistence._json_safe({
+            "graph": {"nodes": [{"metrics": {"sharpe": math.nan, "drawdown": math.inf}}]},
+            "run": {"score": -math.inf},
+        })
+        assert strict_workspace["graph"]["nodes"][0]["metrics"]["sharpe"] is None
+        json.dumps(strict_workspace, allow_nan=False)
+        matched_frame = pd.DataFrame(
+            {"regime": np.linspace(-1.0, 1.0, 120)},
+            index=pd.date_range("2025-01-01", periods=120, freq="h"),
+        )
+        matched_positions = research_engine._baseline_positions(
+            matched_frame,
+            [30, 80],
+            {"baseline": {"type": "matched", "samples_per_event": 2, "seed": 731, "match_on": ["regime"]}},
+            5,
+        )
+        assert len(matched_positions) == 4
+        assert all(isinstance(position, int) for position in matched_positions)
+        os.environ["POCKETQUANT_ACCESS_GATE"] = "false"
+        os.environ["POCKETQUANT_FIRESTORE_ENABLED"] = "false"
+        from streamlit.testing.v1 import AppTest
+        app = AppTest.from_file("/app/frontend.py", default_timeout=45).run()
+        assert not app.exception, [item.message for item in app.exception]
+  - name: gcr.io/cloud-builders/docker
+    args:
+      - push
+      - europe-west1-docker.pkg.dev/$PROJECT_ID/cloud-run-source-deploy/pocketquant/landing:$BUILD_ID
+images:
+  - europe-west1-docker.pkg.dev/$PROJECT_ID/cloud-run-source-deploy/pocketquant/landing:$BUILD_ID

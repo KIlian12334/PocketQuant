@@ -29,6 +29,7 @@ def _chapter(
     example: str = "",
     takeaway: str = "",
     minutes: int = 4,
+    starter: str = "",
 ) -> dict:
     return {
         "id": chapter_id,
@@ -38,6 +39,7 @@ def _chapter(
         "example": example.strip(),
         "takeaway": takeaway.strip(),
         "minutes": int(minutes),
+        "starter": starter.strip(),
     }
 
 
@@ -241,6 +243,43 @@ simulations and do not imply future behavior.
         6,
     ),
     _chapter(
+        "sma_blank_build",
+        "Build your first SMA test",
+        "Checkpoint: Build It from a Blank Editor",
+        """
+This is the point where reading stops and coding starts. Open the exercise in
+the editor. It contains only requirements as comments. Type every executable
+line yourself.
+
+Your script must:
+
+1. use BTCUSD one-hour candles;
+2. calculate SMA 20 and SMA 50;
+3. enter when SMA 20 crosses above SMA 50;
+4. exit when SMA 20 crosses below SMA 50;
+5. simulate long positions at the BTC close;
+6. use a 4% stop and one entry per setup.
+
+Press **Compile preview** after each small group of lines. A compiler error is
+part of the exercise: read its line number, fix that line, and compile again.
+Run the backtest only after the source is valid. Change SMA 20 to SMA 30 and run
+again so you see that your code, not an AI explanation, controls the result.
+""",
+        DEFAULT_LITESCRIPT,
+        "If you can recreate this script and change one rule without copying the solution, you can write a complete basic LiteScript strategy.",
+        7,
+        starter="""# 1. Choose BTCUSD one-hour candles
+
+# 2. Calculate SMA 20 and SMA 50
+
+# 3. Define the upward entry cross and downward exit cross
+
+# 4. Assign entry, exit, long direction, and execution price
+
+# 5. Add a 4% stop and allow one entry per setup
+""",
+    ),
+    _chapter(
         "execution_model",
         "Build your first SMA test",
         "What Happens When You Press Run",
@@ -255,9 +294,9 @@ rewrite the idea while the backtest is running, and the language model does not
 calculate the result. If the script is changed, the new text is visible. If it is
 not changed, the definition remains identical.
 
-Advanced readers can inspect the generated Quant Script, but it is best understood
-as a receipt: it shows the exact lower-level definition sent to the established
-simulation engine.
+The compiler then passes a validated internal rule definition to the simulation
+engine. You keep working in LiteScript; the internal representation is not a
+second language you need to learn.
 """,
         """btc = asset(BTCUSD, 1h)
 price = close(btc)       # numerical row
@@ -457,7 +496,7 @@ Combine conditions with `&` for AND and `|` for OR. Parentheses make grouping
 explicit. The words `and` and `or` are also accepted. Negate a condition with
 `~condition` or `not condition`.
 
-LiteScript converts nested logic into the old DSL's OR-of-AND groups. This
+LiteScript converts nested logic into the engine's OR-of-AND groups. This
 preserves exact truth-table meaning without string-built class clauses.
 """,
         """btc = asset(BTCUSD, 1h)
@@ -1222,7 +1261,7 @@ book or size, supplying a runtime condition to a market action, or asking the
 compiler to infer a feature market when no input row identifies one.
 
 Use **Compile preview** to inspect translation without fetching data. Use
-`validate=True`—the editor does this automatically—to run the established DSL
+`validate=True`—the editor does this automatically—to run the established rule
 contract validator. Compilation success proves structural compatibility, not
 that market data exists or that a rule generates trades.
 """,
@@ -1242,7 +1281,7 @@ execution = close(btc)""",
         """
 This example combines named markets, indicators, arithmetic-free conditions,
 event timing, explicit action rules, and risk settings. Every line can be
-inspected in the compiled Quant Script.
+read directly in the LiteScript source.
 """,
         """btc = asset(BTCUSD, 1h)
 fast = ema(btc, 20)
@@ -1345,6 +1384,13 @@ entry = close(btc) > 0""",
     ),
 ]
 
+# The internal compatibility bridge remains implemented by the compiler, but it
+# is not part of the user curriculum. Users learn one language: LiteScript.
+LITESCRIPT_CHAPTERS = [
+    chapter for chapter in LITESCRIPT_CHAPTERS
+    if chapter["id"] != "compatibility"
+]
+
 
 def _reference(
     name: str,
@@ -1432,6 +1478,8 @@ LANGUAGE_REFERENCE_ENTRIES = [
     _reference("state_equity_fraction", "Order size", "state_equity_fraction(state_name)", "Uses a state row as an equity fraction.", "The source must be a previously named state feature."),
     _reference("fixed_notional", "Order size", "fixed_notional(number)", "Uses an exact notional size.", "Subject to the existing equity and constraint engine."),
     _reference("fixed_qty", "Order size", "fixed_qty(number)", "Uses an exact quantity.", "Subject to the existing equity and constraint engine."),
+    _reference("risk_per_trade", "Risk", "risk: risk_per_trade = 0.5%", "Caps the modeled loss budget used to size each entry as a percentage of current equity.", "A stop distance still defines risk per unit. This setting controls the risk budget, while max_position_size independently caps notional exposure."),
+    _reference("max_position_size", "Risk", "risk: max_position_size = 10%", "Caps each entry's modeled notional size as a percentage of current equity.", "This prevents a very tight stop from producing an extreme quantity. It does not guarantee a live fill or bound gap losses."),
 ]
 
 
@@ -1763,6 +1811,10 @@ LITESCRIPT_REFERENCE_ENTRIES = (
     LANGUAGE_REFERENCE_ENTRIES
     + FEATURE_REFERENCE_ENTRIES
     + STATE_REFERENCE_ENTRIES
+)
+LITESCRIPT_REFERENCE_ENTRIES = tuple(
+    entry for entry in LITESCRIPT_REFERENCE_ENTRIES
+    if entry["name"] != "legacy"
 )
 
 

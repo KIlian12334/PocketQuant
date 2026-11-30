@@ -1,0 +1,135 @@
+{
+  "status": "ready",
+  "run_date": "2026-08-11",
+  "created_at": "2026-08-11T12:20:00.204162+00:00",
+  "attempt": 1,
+  "model": "gpt-5.6-sol",
+  "strategy": {
+    "title": "Daily BTC-Confirmed ETH Relative-Recovery Backtest — 2026-08-11, Attempt 1",
+    "thesis": "Test the historical hypothesis that ETH may enter a relative-recovery phase when both BTC and ETH have positive daily moving-average regimes and the ETH/BTC ratio crosses upward through a neutralized z-score threshold.",
+    "complexity": "portfolio",
+    "litescript": "use BTCUSD, 1d as btc\neth = asset(ETHUSD, 1d)\nbtc_fast = sma(btc, 50)\nbtc_slow = sma(btc, 200)\neth_fast = sma(eth, 50)\neth_slow = sma(eth, 200)\neth_btc_ratio = close(eth) / close(btc)\nrelative_z = zscore(eth_btc_ratio, 60)\nbtc_regime = btc_fast > btc_slow\neth_regime = eth_fast > eth_slow\nratio_recovery = cross_above(relative_z, -1)\nratio_stretched = cross_above(relative_z, 1)\neth_regime_break = cross_below(eth_fast, eth_slow)\nentry = btc_regime & eth_regime & ratio_recovery\nexit = ratio_stretched | eth_regime_break\ndirection = long\nexecution = close(eth)\nrisk: stop = 5%, once_per_setup"
+  },
+  "compiled_strategy": {
+    "strategy_id": "quant_script_strategy",
+    "direction": "long",
+    "features": {
+      "1d_ETH-USD_inline_formula_1": "formula(expression=\"[(1d_ETH-USD_close) / (1d_BTC-USD_close)]\")",
+      "1d_ETH-USD_relative_z": "zscore(source=(1d_ETH-USD_inline_formula_1); lookback=60)"
+    },
+    "comparisons": [
+      {
+        "id": 1,
+        "class": "1",
+        "field_a": "(1d_BTC-USD_sma-50)",
+        "operator": ">",
+        "field_b": "(1d_BTC-USD_sma-200)",
+        "cross": false
+      },
+      {
+        "id": 2,
+        "class": "2",
+        "field_a": "(1d_ETH-USD_sma-50)",
+        "operator": ">",
+        "field_b": "(1d_ETH-USD_sma-200)",
+        "cross": false
+      },
+      {
+        "id": 3,
+        "class": "3",
+        "field_a": "(1d_ETH-USD_relative_z)",
+        "operator": ">",
+        "field_b": -1,
+        "cross": true
+      },
+      {
+        "id": 4,
+        "class": "4",
+        "field_a": "(1d_ETH-USD_relative_z)",
+        "operator": ">",
+        "field_b": 1,
+        "cross": true
+      },
+      {
+        "id": 5,
+        "class": "5",
+        "field_a": "(1d_ETH-USD_sma-50)",
+        "operator": "<",
+        "field_b": "(1d_ETH-USD_sma-200)",
+        "cross": true
+      }
+    ],
+    "entry_if": [
+      [
+        "(1)_true",
+        "(2)_true",
+        "(3)_true"
+      ]
+    ],
+    "pause_if": [],
+    "exit_if": [
+      "(4)_true",
+      "(5)_true"
+    ],
+    "risk_management": {
+      "stop_loss_pct": 5.0
+    },
+    "execution_price_col": "1d_ETH-USD_close",
+    "max_trades_per_setup": 1
+  },
+  "metrics": {
+    "start_equity": 10000.0,
+    "final_equity": 12356.18,
+    "total_return_pct": 23.5618,
+    "max_drawdown_pct": -15.1648,
+    "total_trades": 35,
+    "win_rate_pct": 65.7143,
+    "sharpe": 0.2956
+  },
+  "caption": "The rules enter long ETH when BTC and ETH have bullish moving-average regimes and ETH/BTC relative strength recovers, exiting on extension, trend failure, or stop. The historical backtest finished profitable, with a majority of winning trades but modest risk-adjusted performance. Join the PocketQuant waitlist to test your next version—link in bio. Past performance does not guarantee future results.",
+  "carousel_plan": {
+    "caption": "The rules enter long ETH when BTC and ETH have bullish moving-average regimes and ETH/BTC relative strength recovers, exiting on extension, trend failure, or stop. The historical backtest finished profitable, with a majority of winning trades but modest risk-adjusted performance. Join the PocketQuant waitlist to test your next version—link in bio. Past performance does not guarantee future results.",
+    "slides": [
+      {
+        "eyebrow": "STRATEGY OF THE DAY",
+        "title": "Buy ETH when crypto trends and relative strength recover",
+        "body": "Enter ETH when BTC and ETH trend bullish and ETH/BTC z-score crosses -1 upward; exit at +1, trend break, or 5% stop.",
+        "metric": null,
+        "metric_label": ""
+      },
+      {
+        "eyebrow": "RESULT",
+        "title": "It won. Was the ride efficient?",
+        "body": "A majority of trades won, but risk-adjusted performance remained modest.",
+        "metric": "total_return_pct",
+        "metric_label": "Total return"
+      },
+      {
+        "eyebrow": "QUICK READ",
+        "title": "Strong climb, costly giveback",
+        "body": "Strength: equity stair-stepped to a clear new high. Weakness: the curve then gave back much of that gain and finished below its peak.",
+        "metric": null,
+        "metric_label": ""
+      },
+      {
+        "eyebrow": "BUILD THE NEXT VERSION",
+        "title": "Build and test with PocketQuant",
+        "body": "Join the PocketQuant waitlist to test rule changes quickly—link in bio.",
+        "metric": null,
+        "metric_label": ""
+      }
+    ]
+  },
+  "slides": [
+    "daily/2026-08-11/slides/slide_1.png",
+    "daily/2026-08-11/slides/slide_2.png",
+    "daily/2026-08-11/slides/slide_3.png",
+    "daily/2026-08-11/slides/slide_4.png"
+  ],
+  "evidence": [
+    "daily/2026-08-11/evidence/equity.png",
+    "daily/2026-08-11/evidence/chart_suite.png"
+  ],
+  "failures_before_success": [],
+  "slides_regenerated_at": "2026-08-11T12:51:06.423570+00:00"
+}

@@ -1,4 +1,7 @@
 import copy
+import json
+
+import numpy as np
 
 import cloud_persistence
 
@@ -46,6 +49,179 @@ def test_firestore_encoding_round_trips_nested_strategy_arrays():
 def test_firestore_decoder_keeps_legacy_unencoded_documents_compatible():
     legacy = {"messages": [{"role": "user", "tags": ["one", "two"]}]}
     assert cloud_persistence._firestore_decode(legacy) == legacy
+
+
+def test_json_safe_normalizes_nonfinite_and_numpy_scalars_recursively():
+    value = {
+        "native": [float("nan"), float("inf"), float("-inf")],
+        "numpy": {
+            "finite": np.float32(1.25),
+            "nan": np.float64(np.nan),
+            "positive_infinity": np.float32(np.inf),
+            "negative_infinity": np.float64(-np.inf),
+            "count": np.int64(7),
+            "enabled": np.bool_(True),
+        },
+    }
+
+    safe = cloud_persistence._json_safe(value)
+
+    assert safe == {
+        "native": [None, None, None],
+        "numpy": {
+            "finite": 1.25,
+            "nan": None,
+            "positive_infinity": None,
+            "negative_infinity": None,
+            "count": 7,
+            "enabled": True,
+        },
+    }
+    assert json.loads(json.dumps(safe, allow_nan=False)) == safe
+
+
+def test_agent_workspace_graph_and_run_data_round_trip_through_strict_json():
+    graph = {
+        "nodes": [
+            {
+                "id": "backtest-1",
+                "type": "backtest",
+                "status": "Complete",
+                "payload": {
+                    "run_id": np.int64(42),
+                    "metrics": {
+                        "total_return_pct": np.float64(8.5),
+                        "max_drawdown_pct": np.float32(-3.25),
+                        "sharpe": np.float64(np.nan),
+                        "profit_factor": np.float64(np.inf),
+                    },
+                    "evaluation": {
+                        "fold_scores": [np.float32(0.4), np.float64(-np.inf)],
+                        "passed": np.bool_(False),
+                    },
+                },
+            }
+        ],
+        "edges": [],
+    }
+    state = {
+        "active_agent_workspace_id": "workspace-1",
+        "agent_workspace_graph": graph,
+        "agent_workspaces": [
+            {
+                "id": "workspace-1",
+                "name": "Momentum research",
+                "graph": graph,
+                "messages": [],
+                "run": {
+                    "status": "running",
+                    "run_id": "run-42",
+                    "objective": "Build a BTC momentum portfolio",
+                    "updated_at": "2026-08-18T00:00:00+00:00",
+                    "research": [{"key": "r1", "status": "succeeded"}],
+                },
+            }
+        ],
+    }
+
+    workspace = cloud_persistence.compact_workspace(state)
+    serialized = json.dumps(workspace, allow_nan=False, sort_keys=True)
+    restored = json.loads(serialized)
+    restored_payload = restored["preferences"]["agent_workspaces"][0]["graph"][
+        "nodes"
+    ][0]["payload"]
+
+    assert restored == workspace
+    assert restored_payload["run_id"] == 42
+    assert restored_payload["metrics"] == {
+        "total_return_pct": 8.5,
+        "max_drawdown_pct": -3.25,
+        "sharpe": None,
+        "profit_factor": None,
+    }
+    assert restored_payload["evaluation"] == {
+        "fold_scores": [0.4000000059604645, None],
+        "passed": False,
+    }
+    assert restored["preferences"]["agent_workspaces"][0]["run"] == {
+        "status": "running",
+        "run_id": "run-42",
+        "objective": "Build a BTC momentum portfolio",
+        "updated_at": "2026-08-18T00:00:00+00:00",
+        "research": [{"key": "r1", "status": "succeeded"}],
+    }
+    assert cloud_persistence.workspace_fingerprint(workspace)
+
+
+def test_agent_run_lease_allows_one_owner_and_expires(monkeypatch):
+    from google.cloud import firestore
+
+    class Snapshot:
+        def __init__(self, document):
+            self.document = document
+            self.exists = bool(document.data)
+
+        def to_dict(self):
+            return copy.deepcopy(self.document.data)
+
+    class Document:
+        def __init__(self):
+            self.data = {}
+
+        def get(self, transaction=None):
+            return Snapshot(self)
+
+    class Collection:
+        def __init__(self, document):
+            self._document = document
+
+        def document(self, document_id):
+            return self._document
+
+    class Profile:
+        def __init__(self, document):
+            self._document = document
+
+        def collection(self, name):
+            assert name == "agent_runs"
+            return Collection(self._document)
+
+    class Transaction:
+        def set(self, reference, payload):
+            reference.data = copy.deepcopy(payload)
+
+    class Client:
+        def transaction(self):
+            return Transaction()
+
+    document = Document()
+    profile = Profile(document)
+    monkeypatch.setattr(firestore, "transactional", lambda function: function)
+    monkeypatch.setattr(
+        cloud_persistence,
+        "_profile_reference",
+        lambda client, profile_id: profile,
+    )
+    client = Client()
+
+    assert cloud_persistence.claim_agent_run(
+        "profile", "workspace", "run", "owner-a", client=client
+    )
+    assert not cloud_persistence.claim_agent_run(
+        "profile", "workspace", "run", "owner-b", client=client
+    )
+    document.data["expires_at"] = "2000-01-01T00:00:00+00:00"
+    assert cloud_persistence.claim_agent_run(
+        "profile", "workspace", "run", "owner-b", client=client
+    )
+    cloud_persistence.release_agent_run(
+        "profile", "workspace", "run", "owner-a", client=client
+    )
+    assert document.data["status"] == "running"
+    cloud_persistence.release_agent_run(
+        "profile", "workspace", "run", "owner-b", client=client
+    )
+    assert document.data["status"] == "released"
 
 
 def test_firebase_profile_ids_are_stable_and_user_specific():

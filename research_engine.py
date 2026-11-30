@@ -213,6 +213,10 @@ def _baseline_positions(
         event_values = normalized.iloc[event]
         pool = list(available)
         distances = normalized.iloc[pool].subtract(event_values).pow(2).mean(axis=1)
+        # `iloc` preserves the frame's labels (often timestamps). Baseline
+        # selection works in integer row positions, so restore those positions
+        # before ranking candidates.
+        distances.index = pool
         distances = distances.replace([np.inf, -np.inf], np.nan).dropna().sort_values()
         for candidate in distances.index[:samples_per_event]:
             candidate = int(candidate)
